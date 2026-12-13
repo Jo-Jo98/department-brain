@@ -22,11 +22,13 @@ export function wrapHandler<T>(
     const start = performance.now();
     // Every tool line names the caller, so reads and searches can be traced
     // to a person as writes already can. Under OAuth this is the verified
-    // subject claim.
+    // subject claim: the id that never changes. The start line also carries
+    // the display name when there is one, so a reader need not look the id up.
     const caller = ctx.caller?.id;
+    const callerName = ctx.caller?.name ? { caller_name: ctx.caller.name } : {};
     try {
       const args = canonicalisePathArgs(rawArgs, ctx);
-      logger.info('tool:start', { tool, caller, ...extractArgsSummary(args) });
+      logger.info('tool:start', { tool, caller, ...callerName, ...extractArgsSummary(args) });
       const result = await handler(args, ctx);
       const durationMs = Math.round(performance.now() - start);
       logger.info('tool:complete', { tool, caller, durationMs });

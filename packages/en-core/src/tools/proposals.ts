@@ -7,6 +7,7 @@ import { getProductName } from '../shared/logger.js';
 import { parseProposalBranch, parseCommitMessage } from '../git/commit-message.js';
 import type { GitOperations } from '../git/operations.js';
 import { getLogger } from '../shared/logger.js';
+import { callerNameOf, describeCaller } from '../shared/caller-names.js';
 
 /**
  * Format-agnostic proposal governance handlers.
@@ -191,6 +192,11 @@ const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ').trim();
  * so any `Approved-by:` / `Proposed-by:` lines already in it are removed
  * first. The only such lines in history are the ones written here from the
  * verified caller id and the proposal branch.
+ *
+ * Each line gives the id first, because the id is what identifies the person
+ * and never changes. A name follows in brackets when one is known, so a
+ * reader does not have to look the id up. The names come from verified
+ * sign-ins (see caller-names.ts), never from the message.
  */
 function approvalMessage(base: string, approver: string, proposer: string): string {
   const body = base
@@ -234,8 +240,8 @@ export async function handleProposalApprove(
 
   const mergeMessage = approvalMessage(
     args.message ?? `[${getProductName()}] Approve proposal: ${args.branch}`,
-    ctx.caller.id,
-    proposer,
+    describeCaller(ctx.caller.id, ctx.caller.name),
+    describeCaller(proposer, callerNameOf(ctx.db, proposer)),
   );
   const { merge_commit } = await git.approveProposal(args.branch, mergeMessage);
 

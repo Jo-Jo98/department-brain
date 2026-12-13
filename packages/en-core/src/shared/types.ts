@@ -163,8 +163,20 @@ export type Permission =
 
 /** Caller identity resolved from transport context */
 export interface CallerIdentity {
+  /**
+   * The value that identifies the caller. Every decision uses this: permission
+   * checks, the no-self-approval rule, proposal branches and the logs. Under
+   * OAuth it is the provider's `subject_claim`, which should be a value that
+   * never changes (for Microsoft Entra ID, `oid`).
+   */
   id: string;
   scopes: CallerScope[];
+  /**
+   * A name for people to read, from the provider's `display_claim`. Shown
+   * beside the id on the review page and in history. Never used to decide
+   * anything: a display name can change or be reassigned.
+   */
+  name?: string;
 }
 
 /** A permission scope for a caller */
@@ -251,6 +263,8 @@ export interface ResolvedConfig {
     enabled: boolean;
     test_login: boolean;
     session_minutes: number;
+    /** Hard limit on a review session, however much it is used (default 480). */
+    session_max_minutes?: number;
     /** Name of the guide file in each folder (default `START-HERE.md`). */
     folder_file?: string;
     /** Work-account sign-in (OpenID Connect). Null when not configured. */
@@ -267,6 +281,8 @@ export interface ResolvedReviewSignIn {
   redirect_uri: string;
   scopes: string[];
   subject_claim: string;
+  /** Claim shown as the person's name. Display only. */
+  display_claim?: string;
   roles_claim?: string;
   groups_claim?: string;
   algorithms: string[];
@@ -288,6 +304,12 @@ export interface ResolvedRbacConfig {
   local_groups: Record<string, string[]>;
   bindings: ResolvedRoleBinding[];
   default_role: string | null;
+  /**
+   * Caller ids that are refused whatever their token says. For cutting off a
+   * person at once: a token already issued stays valid until it expires, and
+   * this is checked on every request.
+   */
+  blocked_subjects?: string[];
 }
 
 /** A trusted OAuth provider for `auth.mode: oauth-external`. */
@@ -303,11 +325,26 @@ export interface ResolvedOAuthProvider {
   audience: string;
   algorithms: string[];
   subject_claim: string;
+  /** Claim shown as the caller's name. Display only; never decides anything. */
+  display_claim?: string;
   groups_claim?: string;
   roles_claim?: string;
   domain_claim?: string;
   /** Scopes advertised to clients; empty when the IdP needs none requested. */
   scopes?: string[];
+  /**
+   * Scopes a token MUST carry (its `scp` or `scope` claim), by the short name
+   * the provider writes into the token. Empty means no check. A token issued
+   * to an app with no person signed in carries no scope, so this also refuses
+   * app-only tokens.
+   */
+  required_scopes?: string[];
+  /**
+   * Client (app) ids a token may have been issued to (its `azp`, `appid` or
+   * `client_id` claim). Empty means any client. This is the server's own
+   * list of the AI tools allowed to connect.
+   */
+  allowed_clients?: string[];
 }
 
 /** Resolved (validated) authentication backend configuration. */

@@ -63,10 +63,18 @@ const OAuthProviderSchema = z.object({
   audience: z.string(),
   algorithms: z.array(z.string()).default([DEFAULT_JWS_ALGORITHM]),
   subject_claim: z.string().default('sub'),
+  // Claim shown as the caller's name beside the id. Display only.
+  display_claim: z.string().optional(),
   groups_claim: z.string().optional(),
   roles_claim: z.string().optional(),
   domain_claim: z.string().optional(), // e.g. Google Workspace "hd"
   scopes: z.array(z.string()).default([]),
+  // Scopes a token must carry, by the short name the provider writes into the
+  // token's `scp` / `scope` claim (Entra: "brain.access", not the api:// form).
+  required_scopes: z.array(z.string()).default([]),
+  // Client (app) ids a token may have been issued to: the allow-list of AI
+  // tools. Matched against the token's `azp`, `appid` or `client_id` claim.
+  allowed_clients: z.array(z.string()).default([]),
 });
 
 // Authentication backend selector. `bearer` (default) keeps the static
@@ -85,6 +93,9 @@ const RbacSchema = z.object({
   local_groups: z.record(z.string(), z.array(z.string())).default({}),
   bindings: z.array(RoleBindingSchema).default([]),
   default_role: z.string().nullable().default(null),
+  // Caller ids refused whatever their token says. For cutting a person off
+  // at once, before a token already issued to them has expired.
+  blocked_subjects: z.array(z.string()).default([]),
 });
 
 const SemanticSearchSchema = z.object({
@@ -210,8 +221,13 @@ const ReviewSignInSchema = z.object({
   // Must be registered with the identity provider and end in /review/callback.
   redirect_uri: z.string(),
   scopes: z.array(z.string()).default(['openid', 'profile']),
-  // Claim shown as the person's name in history (Approved-by).
-  subject_claim: z.string().default('preferred_username'),
+  // Claim that identifies the person. It decides the no-self-approval rule
+  // and is written to history, so it must be a value that never changes.
+  // Microsoft Entra ID: `oid`. It must be the same claim the agents' provider
+  // uses, or one person is known by two ids.
+  subject_claim: z.string().default('sub'),
+  // Claim shown as the person's name beside the id (e.g. preferred_username).
+  display_claim: z.string().optional(),
   roles_claim: z.string().optional(),
   groups_claim: z.string().optional(),
   algorithms: z.array(z.string()).default([DEFAULT_JWS_ALGORITHM]),
@@ -231,6 +247,9 @@ const ReviewSchema = z.object({
   folder_file: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/).default('START-HERE.md'),
   // Minutes a review session lasts without activity.
   session_minutes: z.number().int().positive().max(720).default(30),
+  // Hard limit on a review session, however much it is used. After this the
+  // person signs in again, which picks up any change to their role.
+  session_max_minutes: z.number().int().positive().max(1440).default(480),
 });
 
 export const ConfigSchema = z.object({

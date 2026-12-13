@@ -51,6 +51,33 @@ function loadPinnedJwks(file: string, configDir: string, issuer: string): Resolv
 }
 
 /**
+ * Claims that name a person today but can change or be given to someone else.
+ * Safe to show, unsafe to decide with.
+ */
+const MUTABLE_SUBJECT_CLAIMS = new Set(['preferred_username', 'email', 'upn', 'unique_name', 'name', 'nickname']);
+
+/** Microsoft Entra ID issuers, including the national clouds. */
+function isEntraIssuer(issuer: string): boolean {
+  try {
+    const host = new URL(issuer).hostname;
+    return /(^|\.)microsoftonline\.(com|us|cn)$/.test(host) || host === 'sts.windows.net';
+  } catch {
+    return false;
+  }
+}
+
+const sameIssuer = (a: string, b: string): boolean => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+
+/** A warning when the claim that identifies callers is one that can change. */
+function subjectClaimWarning(where: string, issuer: string, claim: string): string | null {
+  if (!MUTABLE_SUBJECT_CLAIMS.has(claim)) return null;
+  const better = isEntraIssuer(issuer) ? 'For Microsoft Entra ID use "oid".' : 'Use a stable identifier such as "sub".';
+  return `en-quire config: ${where} identifies callers by "${claim}", which can change or be reassigned. `
+    + `It decides who may approve and is written to history. ${better} `
+    + `Show the name with display_claim instead.`;
+}
+
+/**
  * Load and validate configuration from a YAML file.
  * Applies defaults for missing optional fields.
  */
@@ -212,6 +239,22 @@ export function loadConfig(configPath: string): ResolvedConfig {
     ]) {
       console.warn(warning);
     }
+    for (const p of validated.auth.providers) {
+      const claimWarning = subjectClaimWarning(`auth provider "${p.issuer}"`, p.issuer, p.subject_claim);
+      if (claimWarning) console.warn(claimWarning);
+      // Without these two lists the server accepts a token issued to ANY app
+      // for this audience, including one issued with no person signed in.
+      if (p.allowed_clients.length === 0 || p.required_scopes.length === 0) {
+        const missing = [
+          ...(p.allowed_clients.length === 0 ? ['allowed_clients'] : []),
+          ...(p.required_scopes.length === 0 ? ['required_scopes'] : []),
+        ].join(' and ');
+        console.warn(
+          `en-quire config: auth provider "${p.issuer}" sets no ${missing}. The server will accept a `
+            + `token issued to any app for this audience. List the apps and scopes you allow.`,
+        );
+      }
+    }
   }
 
   // Resolve document roots
@@ -299,6 +342,39 @@ export function loadConfig(configPath: string): ResolvedConfig {
           `but it is not set.`,
         );
       }
+      const claimWarning = subjectClaimWarning('review.sign_in', signIn.issuer, signIn.subject_claim);
+      if (claimWarning) console.warn(claimWarning);
+
+      // People on the page and agents at the tool door must be known by the
+      // same id. If they are not, one person is two callers, and the
+      // no-self-approval rule cannot see that they approved their own change.
+      if (validated.auth.mode === 'oauth-external') {
+        for (const p of validated.auth.providers) {
+          if (!sameIssuer(p.issuer, signIn.issuer)) continue;
+          if (p.subject_claim !== signIn.subject_claim) {
+            throw new ValidationError(
+              `review.sign_in.subject_claim is "${signIn.subject_claim}" but the auth provider for the same ` +
+              `issuer uses "${p.subject_claim}". Both must name the same claim, or one person is known by two ` +
+              `ids and could approve their own change.`,
+            );
+          }
+          // Entra's "sub" is different for each app, so the page and an AI
+          // tool would see two values for one person. "oid" is the same.
+          if (isEntraIssuer(signIn.issuer) && signIn.subject_claim !== 'oid') {
+            throw new ValidationError(
+              `With Microsoft Entra ID, set subject_claim: oid on both review.sign_in and the auth provider. ` +
+              `Got "${signIn.subject_claim}". Entra's "sub" differs between apps and a username can change, so ` +
+              `neither identifies one person at both doors. Show the name with display_claim.`,
+            );
+          }
+        }
+      }
+    }
+    if (validated.review.session_max_minutes < validated.review.session_minutes) {
+      throw new ValidationError(
+        `review.session_max_minutes (${validated.review.session_max_minutes}) must not be less than ` +
+        `review.session_minutes (${validated.review.session_minutes}).`,
+      );
     }
   }
   // Without the tools and without the page, nobody could decide a proposal.
@@ -348,6 +424,7 @@ export function loadConfig(configPath: string): ResolvedConfig {
       enabled: validated.review.enabled,
       test_login: validated.review.test_login,
       session_minutes: validated.review.session_minutes,
+      session_max_minutes: validated.review.session_max_minutes,
       folder_file: validated.review.folder_file,
       sign_in: validated.review.sign_in,
     },
@@ -356,6 +433,7 @@ export function loadConfig(configPath: string): ResolvedConfig {
       local_groups: validated.rbac.local_groups,
       bindings: validated.rbac.bindings,
       default_role: validated.rbac.default_role,
+      blocked_subjects: validated.rbac.blocked_subjects,
     },
     auth: {
       mode: validated.auth.mode,
@@ -367,10 +445,13 @@ export function loadConfig(configPath: string): ResolvedConfig {
         audience: p.audience,
         algorithms: p.algorithms,
         subject_claim: p.subject_claim,
+        display_claim: p.display_claim,
         groups_claim: p.groups_claim,
         roles_claim: p.roles_claim,
         domain_claim: p.domain_claim,
         scopes: p.scopes,
+        required_scopes: p.required_scopes,
+        allowed_clients: p.allowed_clients,
       })),
     },
     citation: {

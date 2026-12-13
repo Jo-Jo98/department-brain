@@ -16,7 +16,10 @@ export interface QueueItem {
   root: string;
   branch: string;
   file: string;
+  /** The id of the person who asked. This is what every rule compares. */
   proposer: string;
+  /** Their name from a verified sign-in, when known. For display only. */
+  proposerName?: string;
   created: string;
   operation: string;
   target: string;
@@ -31,7 +34,17 @@ export interface Decision {
   decided_by: string;
   decision: 'approved' | 'rejected';
   note: string | null;
+  /** Names from verified sign-ins, when known. For display only. */
+  proposer_name?: string;
+  decided_by_name?: string;
 }
+
+/** A person in a list: their name when one is known, otherwise their id. */
+const person = (id: string, name?: string): string => esc(name || id);
+
+/** A person where it matters exactly who: the name, and the id it stands for. */
+const personWithId = (id: string, name?: string): string =>
+  name && name !== id ? `${esc(name)} <span class="muted">(ID ${esc(id)})</span>` : esc(id);
 
 export interface Flash {
   kind: 'ok' | 'err';
@@ -236,7 +249,7 @@ function itemCard(i: QueueItem, action: string): string {
   return `<div class="card item">
   <div>
     <div class="doc">${esc(i.file)}</div>
-    <div class="meta">Asked by ${esc(i.proposer)} on ${esc(when(i.created))}${what ? ` · ${esc(what)}` : ''}</div>
+    <div class="meta">Asked by ${person(i.proposer, i.proposerName)} on ${esc(when(i.created))}${what ? ` · ${esc(what)}` : ''}</div>
     ${i.note ? `<div class="meta">Note: ${esc(i.note)}</div>` : ''}
   </div>
   <a class="btn${action === 'Review' ? ' primary' : ''}" href="${changeHref(i)}">${esc(action)}</a>
@@ -253,7 +266,7 @@ export function queuePage(chrome: Chrome, waiting: QueueItem[], mine: QueueItem[
   const decidedHtml = decided.length > 0
     ? `<h2>Recently decided</h2>\n${decided.map((d) => `<div class="card">
   <div class="doc">${esc(d.file)}</div>
-  <div class="meta muted">${d.decision === 'approved' ? 'Approved' : 'Rejected'} by ${esc(d.decided_by)} on ${esc(when(d.decided_at))} · asked by ${esc(d.proposer)}</div>
+  <div class="meta muted">${d.decision === 'approved' ? 'Approved' : 'Rejected'} by ${person(d.decided_by, d.decided_by_name)} on ${esc(when(d.decided_at))} · asked by ${person(d.proposer, d.proposer_name)}</div>
   ${d.note ? `<div class="meta">${d.decision === 'rejected' ? 'Reason' : 'Note'}: ${esc(d.note)}</div>` : ''}
 </div>`).join('\n')}`
     : '';
@@ -315,7 +328,7 @@ export function changePage(chrome: Chrome, v: ChangeView): string {
   const what = [i.operation, i.target].filter(Boolean).join(': ');
   const facts = `<div class="card"><dl class="facts">
   <dt>Document</dt><dd>${esc(i.file)}</dd>
-  <dt>Asked by</dt><dd>${esc(i.proposer)}</dd>
+  <dt>Asked by</dt><dd>${personWithId(i.proposer, i.proposerName)}</dd>
   <dt>When</dt><dd>${esc(when(i.created))}</dd>
   ${what ? `<dt>What</dt><dd>${esc(what)}</dd>` : ''}
   ${i.note ? `<dt>Their note</dt><dd>${esc(i.note)}</dd>` : ''}

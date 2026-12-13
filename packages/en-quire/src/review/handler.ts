@@ -29,6 +29,8 @@ import {
   ValidationError,
   getLogger,
   getProductName,
+  rememberCallerName,
+  callerNameOf,
 } from '@nullproof-studio/en-core';
 import type {
   AuthBackend,
@@ -57,7 +59,10 @@ export interface ReviewOptions {
 interface Session {
   caller: CallerIdentity;
   csrf: string;
+  /** Moves forward each time the session is used. */
   expires: number;
+  /** When the person signed in. The hard limit counts from here. */
+  started: number;
 }
 
 const COOKIE = 'dbr_session';
@@ -139,6 +144,10 @@ export function createReviewHandler(options: ReviewOptions) {
   const sessions = new Map<string, Session>();
   const loginFailures = new Map<string, { count: number; resetAt: number }>();
   const sessionMs = (config.review?.session_minutes ?? 30) * 60 * 1000;
+  // A session holds the rights the person had when they signed in. Without a
+  // hard limit, a session that stays in use would keep those rights for ever,
+  // whatever had happened to the person's role since.
+  const sessionMaxMs = Math.max(sessionMs, (config.review?.session_max_minutes ?? 480) * 60 * 1000);
   const workAccount = config.review?.sign_in ? new WorkAccountSignIn(config.review.sign_in, config.rbac) : null;
   const mode: SignInMode = workAccount ? 'work-account' : 'key';
   const guideFile = config.review?.folder_file ?? DEFAULT_GUIDE_FILE;
@@ -176,8 +185,9 @@ export function createReviewHandler(options: ReviewOptions) {
     if (!id) return null;
     const session = sessions.get(id);
     if (!session) return null;
-    if (session.expires < Date.now()) { sessions.delete(id); return null; }
-    session.expires = Date.now() + sessionMs;
+    const now = Date.now();
+    if (session.expires < now || now - session.started > sessionMaxMs) { sessions.delete(id); return null; }
+    session.expires = now + sessionMs;
     return { id, session };
   };
 
@@ -192,7 +202,9 @@ export function createReviewHandler(options: ReviewOptions) {
 
   const startSession = (caller: CallerIdentity): string => {
     const id = randomBytes(32).toString('hex');
-    sessions.set(id, { caller, csrf: randomBytes(32).toString('hex'), expires: Date.now() + sessionMs });
+    const now = Date.now();
+    sessions.set(id, { caller, csrf: randomBytes(32).toString('hex'), expires: now + sessionMs, started: now });
+    rememberCallerName(db, caller);
     return id;
   };
 
@@ -237,7 +249,10 @@ export function createReviewHandler(options: ReviewOptions) {
           } catch (err) {
             log.warn('review:tip-inspection-failed', { branch, error: String(err) });
           }
-          items.push({ root: rootName, branch, file, proposer, created, operation, target, note, summary });
+          items.push({
+            root: rootName, branch, file, proposer, proposerName: callerNameOf(db, proposer),
+            created, operation, target, note, summary,
+          });
         } catch {
           // Not a well-formed proposal branch. Ignore it.
         }
@@ -288,7 +303,7 @@ export function createReviewHandler(options: ReviewOptions) {
     };
   }
 
-  const chromeFor = (s: Session, flash?: Flash): Chrome => ({ who: s.caller.id, csrf: s.csrf, flash });
+  const chromeFor = (s: Session, flash?: Flash): Chrome => ({ who: s.caller.name ?? s.caller.id, csrf: s.csrf, flash });
 
   /**
    * Every document the person may read, as root-prefixed paths. Browsing is
@@ -391,7 +406,9 @@ export function createReviewHandler(options: ReviewOptions) {
     const waiting = all.filter((p) => !sameId(s.caller.id, p.proposer) && canApprove(s.caller, p.file));
     const decided = (recentDecisions.all() as Decision[])
       .filter((d) => sameId(s.caller.id, d.proposer) || sameId(s.caller.id, d.decided_by) || canApprove(s.caller, d.file))
-      .slice(0, 10);
+      .slice(0, 10)
+      .map((d) => ({ ...d, proposer_name: callerNameOf(db, d.proposer), decided_by_name: callerNameOf(db, d.decided_by) }));
+    log.info('review:queue', { caller: s.caller.id, waiting: waiting.length, own: mine.length });
     send(res, 200, queuePage(chromeFor(s, flash), waiting, mine, decided));
   }
 
@@ -442,12 +459,22 @@ export function createReviewHandler(options: ReviewOptions) {
         }
         const result = await workAccount.finish({ state, code, binder: readCookie(req, SIGNIN_COOKIE) });
         if (!result.ok) {
-          log.warn('review:login-failed', { method: 'work-account', reason: result.reason });
+          // A person who is genuine but has no access is named, so the
+          // refusal can be traced. A sign-in that could not be verified has
+          // no name to give.
+          log.warn('review:login-failed', {
+            method: 'work-account', reason: result.reason,
+            ...(result.subject ? { caller: result.subject } : {}),
+            ...(result.name ? { caller_name: result.name } : {}),
+          });
           send(res, result.reason === 'no_access' ? 403 : 401, loginPage(SIGNIN_FAILURES[result.reason], mode), { 'Set-Cookie': clear });
           return;
         }
         const id = startSession(result.caller);
-        log.info('review:login', { caller: result.caller.id, method: 'work-account' });
+        log.info('review:login', {
+          caller: result.caller.id, method: 'work-account',
+          ...(result.caller.name ? { caller_name: result.caller.name } : {}),
+        });
         send(res, 200, signedInPage(), { 'Set-Cookie': [cookieFor(req, id, Math.floor(sessionMs / 1000)), clear] });
         return;
       }
@@ -625,12 +652,13 @@ export function createReviewHandler(options: ReviewOptions) {
     } catch (err) {
       const current = sessionOf(req);
       const chrome = current ? chromeFor(current.session) : {};
+      const who = current ? { caller: current.session.caller.id } : {};
       if (err instanceof EnquireError) {
-        log.warn('review:refused', { code: err.code, message: err.message });
+        log.warn('review:refused', { ...who, path, code: err.code, message: err.message });
         send(res, 409, messagePage(chrome, 'That did not work', err.message));
         return;
       }
-      log.error('review:error', { error: String(err) });
+      log.error('review:error', { ...who, path, error: String(err) });
       send(res, 500, messagePage(chrome, 'Something went wrong', 'The change was not made. Try again, and tell whoever runs this service if it keeps happening.'));
     }
   };

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Nullproof Studio. MIT License — see LICENSE
 
 // Shared primitives
+export * from './shared/caller-names.js';
 export * from './shared/diff.js';
 export * from './shared/encoding.js';
 export * from './shared/errors.js';

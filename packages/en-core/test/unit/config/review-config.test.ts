@@ -42,8 +42,75 @@ describe('review and approval settings', () => {
       client_id: 'client-123',
       client_secret_env: null,
       scopes: ['openid', 'profile'],
-      subject_claim: 'preferred_username',
+      // The standard identifier that never changes. A username is for display.
+      subject_claim: 'sub',
       algorithms: ['RS256'],
+    });
+    expect(c.review?.session_max_minutes).toBe(480);
+  });
+
+  it('refuse a hard session limit shorter than the idle limit', () => {
+    expect(() => load(`${signIn()}  session_minutes: 60\n  session_max_minutes: 30\n`)).toThrow(/session_max_minutes/);
+  });
+
+  describe('who a person is, at both doors', () => {
+    const ENTRA = 'https://login.microsoftonline.com/aaaabbbb-0000-cccc-1111-dddd2222eeee/v2.0';
+    const both = (pageClaim: string, toolClaim: string, issuer = ENTRA, toolIssuer = issuer) =>
+      `transport: streamable-http\n` +
+      `auth:\n  mode: oauth-external\n  resource: "http://localhost:3100/mcp"\n  providers:\n` +
+      `    - issuer: "${toolIssuer}"\n      audience: "api-1"\n      subject_claim: ${toolClaim}\n` +
+      `      required_scopes: [brain.access]\n      allowed_clients: [tool-1]\n` +
+      `review:\n  enabled: true\n  sign_in:\n    issuer: "${issuer}"\n    client_id: "client-123"\n` +
+      `    redirect_uri: "http://localhost:3100/review/callback"\n    subject_claim: ${pageClaim}\n`;
+
+    it('accept the object id on both, for Microsoft Entra ID', () => {
+      const c = load(both('oid', 'oid'));
+      expect(c.review?.sign_in?.subject_claim).toBe('oid');
+      expect(c.auth?.providers[0]).toMatchObject({ subject_claim: 'oid', required_scopes: ['brain.access'], allowed_clients: ['tool-1'] });
+    });
+
+    it('refuse two different claims for the same sign-in service', () => {
+      expect(() => load(both('oid', 'preferred_username'))).toThrow(/known by two ids/);
+    });
+
+    it('refuse a username, or the per-app "sub", at both doors of Microsoft Entra ID', () => {
+      expect(() => load(both('preferred_username', 'preferred_username'))).toThrow(/subject_claim: oid/);
+      expect(() => load(both('sub', 'sub'))).toThrow(/subject_claim: oid/);
+    });
+
+    it('accept "sub" at both doors of another sign-in service', () => {
+      expect(() => load(both('sub', 'sub', 'https://login.example.com/realms/dept'))).not.toThrow();
+    });
+
+    it('leave two unrelated sign-in services alone', () => {
+      expect(() => load(both('sub', 'email', 'https://login.example.com/a', 'https://login.example.com/b'))).not.toThrow();
+    });
+  });
+
+  describe('warnings at start', () => {
+    let warned: string[];
+    let original: typeof console.warn;
+    beforeEach(() => { warned = []; original = console.warn; console.warn = (m: unknown) => { warned.push(String(m)); }; });
+    afterEach(() => { console.warn = original; });
+
+    it('warn when people are identified by a name that can change', () => {
+      load(signIn('    subject_claim: preferred_username\n'));
+      expect(warned.join('\n')).toMatch(/review\.sign_in identifies callers by "preferred_username"/);
+    });
+
+    it('say nothing when people are identified by a stable id', () => {
+      load(signIn());
+      expect(warned.join('\n')).not.toMatch(/identifies callers by/);
+    });
+
+    it('warn when the tool door accepts a token issued to any app', () => {
+      load(`transport: streamable-http\nauth:\n  mode: oauth-external\n  resource: "http://localhost:3100/mcp"\n  providers:\n    - issuer: "https://login.example.com/a"\n      audience: "api-1"\n`);
+      expect(warned.join('\n')).toMatch(/sets no allowed_clients and required_scopes/);
+    });
+
+    it('say nothing when the allowed apps and scopes are listed', () => {
+      load(`transport: streamable-http\nauth:\n  mode: oauth-external\n  resource: "http://localhost:3100/mcp"\n  providers:\n    - issuer: "https://login.example.com/a"\n      audience: "api-1"\n      required_scopes: [brain.access]\n      allowed_clients: [tool-1]\n`);
+      expect(warned.join('\n')).not.toMatch(/accept a token issued to any app/);
     });
   });
 

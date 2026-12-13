@@ -27,18 +27,36 @@ function toStringArray(value: unknown): string[] {
   return [];
 }
 
+/** A display name fit to show and to write on one line of history. */
+function cleanName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  // Control characters (including line breaks) and bidirectional overrides
+  // could forge a line of history or reorder what a reader sees.
+  const name = value.replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim();
+  return name.length > 0 ? name.slice(0, 120) : undefined;
+}
+
 /**
  * Reduce a verified token payload to the identity facts the RBAC resolver
  * consumes, per a provider's claim mapping.
+ *
+ * The subject comes from the configured `subject_claim` and nowhere else. If
+ * the token lacks that claim the result is null and the caller is refused:
+ * falling back to another claim would let one person be known by two ids,
+ * which defeats the no-self-approval rule without anyone noticing.
  */
 export function extractIdentityFacts(
   payload: JWTPayload,
   provider: ResolvedOAuthProvider,
 ): IdentityFacts | null {
-  const rawSubject = payload[provider.subject_claim] ?? payload.sub;
-  if (typeof rawSubject !== 'string' || rawSubject.length === 0) return null;
+  const rawSubject = payload[provider.subject_claim];
+  if (typeof rawSubject !== 'string' || rawSubject.trim().length === 0) return null;
 
   const facts: IdentityFacts = { subject: rawSubject };
+  if (provider.display_claim) {
+    const name = cleanName(payload[provider.display_claim]);
+    if (name) facts.name = name;
+  }
   if (provider.groups_claim) facts.groups = toStringArray(payload[provider.groups_claim]);
   if (provider.roles_claim) facts.roles = toStringArray(payload[provider.roles_claim]);
   if (provider.domain_claim && typeof payload[provider.domain_claim] === 'string') {
@@ -46,6 +64,30 @@ export function extractIdentityFacts(
   }
   return facts;
 }
+
+/**
+ * The scopes a token carries. Microsoft Entra ID writes them to `scp`; the
+ * OAuth access-token profile (RFC 9068) writes them to `scope`. Either may be
+ * a space-delimited string or an array.
+ */
+export function tokenScopes(payload: JWTPayload): string[] {
+  return [...new Set([...toStringArray(payload.scp), ...toStringArray(payload.scope)])];
+}
+
+/**
+ * The client (app) a token was issued to: `azp` (OpenID Connect, Entra v2),
+ * `appid` (Entra v1) or `client_id` (RFC 9068). Undefined when the token
+ * names none.
+ */
+export function tokenClient(payload: JWTPayload): string | undefined {
+  for (const claim of ['azp', 'appid', 'client_id']) {
+    const value = payload[claim];
+    if (typeof value === 'string' && value.length > 0) return value;
+  }
+  return undefined;
+}
+
+const sameId = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
  * Compute the RFC 9728 protected-resource-metadata path for a resource URL.
@@ -169,15 +211,58 @@ export class OAuthExternalBackend implements AuthBackend {
       // A valid signature for this provider settles which IdP minted the token;
       // we do not fall through to others after this point.
       const facts = extractIdentityFacts(payload, provider);
-      if (!facts) return { ok: false, status: 401, reason: 'missing_subject_claim' };
+      const subject = facts?.subject;
 
-      const access = resolveScopes(facts, this.rbac ?? EMPTY_RBAC);
+      // Which app was the token issued to? The provider's own consent
+      // settings are the first line; this list is the server's own. Without
+      // it, any app that can obtain a token for our audience is accepted.
+      const allowedClients = provider.allowed_clients ?? [];
+      if (allowedClients.length > 0) {
+        const client = tokenClient(payload);
+        if (!client || !allowedClients.some((c) => sameId(c, client))) {
+          this.warn('auth:client-refused', {
+            issuer: provider.issuer, client: client ?? '(none)', caller: subject,
+          });
+          return { ok: false, status: 403, reason: 'client_not_allowed', subject };
+        }
+      }
+
+      // Does the token carry the permission to use this server? A token
+      // issued to an app with no person signed in carries no scope at all,
+      // so this also refuses app-only tokens.
+      const requiredScopes = provider.required_scopes ?? [];
+      if (requiredScopes.length > 0) {
+        const granted = tokenScopes(payload);
+        const missing = requiredScopes.filter((s) => !granted.includes(s));
+        if (missing.length > 0) {
+          this.warn('auth:scope-refused', {
+            issuer: provider.issuer, missing, client: tokenClient(payload) ?? '(none)', caller: subject,
+          });
+          return { ok: false, status: 403, reason: 'insufficient_scope', subject };
+        }
+      }
+
+      if (!facts) {
+        this.warn('auth:subject-missing', { issuer: provider.issuer, claim: provider.subject_claim });
+        return { ok: false, status: 401, reason: 'missing_subject_claim' };
+      }
+
+      const rbac = this.rbac ?? EMPTY_RBAC;
+      if ((rbac.blocked_subjects ?? []).some((b) => sameId(b, facts.subject))) {
+        this.warn('auth:blocked', { issuer: provider.issuer, caller: facts.subject });
+        return { ok: false, status: 403, reason: 'blocked', subject: facts.subject };
+      }
+
+      const access = resolveScopes(facts, rbac);
       if (access.scopes.length === 0) {
         // Authenticated, but the RBAC policy grants nothing — a 403, distinct
         // from an authentication failure.
-        return { ok: false, status: 403, reason: 'no_grants' };
+        return { ok: false, status: 403, reason: 'no_grants', subject: facts.subject, name: facts.name };
       }
-      return { ok: true, caller: { id: facts.subject, scopes: access.scopes } };
+      return {
+        ok: true,
+        caller: { id: facts.subject, scopes: access.scopes, ...(facts.name ? { name: facts.name } : {}) },
+      };
     }
 
     return { ok: false, status: 401, reason: 'invalid_token' };

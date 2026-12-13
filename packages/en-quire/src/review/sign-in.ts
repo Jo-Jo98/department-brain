@@ -50,7 +50,9 @@ export type SignInFailure =
 
 export type SignInResult =
   | { ok: true; caller: CallerIdentity }
-  | { ok: false; reason: SignInFailure };
+  // `subject` and `name` are set when the person was genuine but refused, so
+  // the refusal can be logged against them. They are never shown on the page.
+  | { ok: false; reason: SignInFailure; subject?: string; name?: string };
 
 const b64url = (buf: Buffer): string => buf.toString('base64url');
 const random = (bytes = 32): string => b64url(randomBytes(bytes));
@@ -108,6 +110,7 @@ export class WorkAccountSignIn {
           audience: this.cfg.client_id,
           algorithms: this.cfg.algorithms,
           subject_claim: this.cfg.subject_claim,
+          display_claim: this.cfg.display_claim,
           roles_claim: this.cfg.roles_claim,
           groups_claim: this.cfg.groups_claim,
           jwks_uri: this.discovery.jwks_uri,
@@ -201,8 +204,16 @@ export class WorkAccountSignIn {
 
     const outcome = await this.validator!.authenticate(`Bearer ${idToken}`);
     if (!outcome.ok) {
-      log.warn('review:sign-in-rejected', { reason: outcome.reason });
-      return { ok: false, reason: outcome.status === 403 ? 'no_access' : 'invalid_token' };
+      log.warn('review:sign-in-rejected', {
+        reason: outcome.reason,
+        ...(outcome.subject ? { caller: outcome.subject } : {}),
+      });
+      return {
+        ok: false,
+        reason: outcome.status === 403 ? 'no_access' : 'invalid_token',
+        subject: outcome.subject,
+        name: outcome.name,
+      };
     }
 
     // The signature is verified above, so the payload can be read directly.

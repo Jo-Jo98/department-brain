@@ -11,10 +11,14 @@ import { OAuthExternalBackend } from './oauth-external.js';
  * Status distinguishes two failure classes:
  *   401 — not authenticated (no/invalid credential)
  *   403 — authenticated but authorised for nothing (known identity, no scopes)
+ *
+ * A failure names the caller (`subject`, and `name` when known) whenever the
+ * token was genuine, so a refusal can be logged against a person. It is for
+ * the log only and is never sent back to the client.
  */
 export type AuthOutcome =
   | { ok: true; caller: CallerIdentity }
-  | { ok: false; status: 401 | 403; reason: string };
+  | { ok: false; status: 401 | 403; reason: string; subject?: string; name?: string };
 
 /** A `.well-known` discovery document served as a GET JSON response. */
 export interface DiscoveryDocument {

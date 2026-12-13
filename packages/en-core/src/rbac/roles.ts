@@ -15,6 +15,8 @@ import type { CallerScope } from '../shared/types.js';
  */
 export interface IdentityFacts {
   subject: string;
+  /** A name to show beside the subject. Never used to match a binding. */
+  name?: string;
   groups?: string[];
   roles?: string[];
   domain?: string;
