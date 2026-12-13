@@ -77,7 +77,7 @@ export async function handleDocRename(
 
   try {
     if (mode === 'propose' && git?.available) {
-      branch = buildProposalBranch(ctx.caller.id, args.source);
+      branch = buildProposalBranch(ctx.caller.id, srcResolved.relativePath);
       await git.createBranch(branch);
     }
 

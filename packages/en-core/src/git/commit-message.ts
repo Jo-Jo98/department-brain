@@ -38,6 +38,13 @@ export function buildCommitMessage(params: CommitMessageParams): string {
  * Build a branch name for a proposal.
  * Format: propose/{caller}/{document-path}/{timestamp}
  *
+ * `filePath` must be ROOT-RELATIVE (`sops/deploy.md`, not
+ * `docs/sops/deploy.md`). The branch lives in that root's own repository,
+ * and `parseProposalBranch` prefixes the root name when it maps the branch
+ * back to a file. Passing the root-prefixed path here doubles the root on
+ * the way back (`docs/docs/sops/deploy.md`), so no folder-scoped grant
+ * matches the proposal.
+ *
  * Path separators are kept as literal `/` — git allows arbitrary slashes
  * in branch names, and a lossless encoding means the branch → path
  * round-trip works for any file name, including paths that already
