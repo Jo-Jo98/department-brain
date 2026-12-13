@@ -20,12 +20,16 @@ export function wrapHandler<T>(
   const logger = getLogger();
   return async (rawArgs: T) => {
     const start = performance.now();
+    // Every tool line names the caller, so reads and searches can be traced
+    // to a person as writes already can. Under OAuth this is the verified
+    // subject claim.
+    const caller = ctx.caller?.id;
     try {
       const args = canonicalisePathArgs(rawArgs, ctx);
-      logger.info('tool:start', { tool, ...extractArgsSummary(args) });
+      logger.info('tool:start', { tool, caller, ...extractArgsSummary(args) });
       const result = await handler(args, ctx);
       const durationMs = Math.round(performance.now() - start);
-      logger.info('tool:complete', { tool, durationMs });
+      logger.info('tool:complete', { tool, caller, durationMs });
       return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
       const durationMs = Math.round(performance.now() - start);
@@ -52,7 +56,7 @@ export function wrapHandler<T>(
             };
           })()
         : { error: 'internal_error', message: String(err) };
-      logger.error('tool:error', { tool, error: error.error, message: error.message, durationMs });
+      logger.error('tool:error', { tool, caller, error: error.error, message: error.message, durationMs });
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(error, null, 2) }],
         isError: true,
