@@ -226,6 +226,9 @@ const ReviewSchema = z.object({
   // Sign in to the review page with a caller key. For local testing only:
   // refused unless the server listens on loopback with bearer auth.
   test_login: z.boolean().default(false),
+  // The file in each folder that tells an AI tool what the folder is for.
+  // A new folder gets one, and a line pointing to it in its parent's.
+  folder_file: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*\.md$/).default('START-HERE.md'),
   // Minutes a review session lasts without activity.
   session_minutes: z.number().int().positive().max(720).default(30),
 });

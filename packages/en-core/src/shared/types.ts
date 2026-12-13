@@ -251,6 +251,8 @@ export interface ResolvedConfig {
     enabled: boolean;
     test_login: boolean;
     session_minutes: number;
+    /** Name of the guide file in each folder (default `START-HERE.md`). */
+    folder_file?: string;
     /** Work-account sign-in (OpenID Connect). Null when not configured. */
     sign_in?: ResolvedReviewSignIn | null;
   };

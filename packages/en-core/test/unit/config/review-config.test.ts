@@ -28,7 +28,7 @@ function load(extra: string): ResolvedConfig {
 describe('review and approval settings', () => {
   it('default to the review page off and the approve tools on', () => {
     const c = load('');
-    expect(c.review).toEqual({ enabled: false, test_login: false, session_minutes: 30, sign_in: null });
+    expect(c.review).toMatchObject({ enabled: false, test_login: false, session_minutes: 30, sign_in: null, folder_file: 'START-HERE.md' });
     expect(c.approval).toEqual({ allow_self_approval: false, agents_can_approve: true });
   });
 

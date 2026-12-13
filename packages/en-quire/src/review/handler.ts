@@ -26,6 +26,7 @@ import {
   handleProposalApprove,
   handleProposalReject,
   EnquireError,
+  ValidationError,
   getLogger,
   getProductName,
 } from '@nullproof-studio/en-core';
@@ -38,8 +39,9 @@ import type {
 } from '@nullproof-studio/en-core';
 import { parseUnifiedDiff, touchedPaths, type DiffFile } from './unified-diff.js';
 import { scanAddedText, hasWarnings, type Finding } from './hidden-text.js';
+import { proposeNewFolder, DEFAULT_GUIDE_FILE } from './new-folder.js';
 import {
-  CSS, MAX_ROWS, MAX_DOC_LINES, loginPage, signedInPage, queuePage, changePage, messagePage, browsePage, documentPage,
+  CSS, MAX_ROWS, MAX_DOC_LINES, loginPage, signedInPage, queuePage, changePage, messagePage, browsePage, documentPage, newFolderPage,
   type Chrome, type ChangeView, type Decision, type Flash, type QueueItem, type SignInMode,
   type BrowseFolder, type BrowseDocument,
 } from './pages.js';
@@ -139,6 +141,7 @@ export function createReviewHandler(options: ReviewOptions) {
   const sessionMs = (config.review?.session_minutes ?? 30) * 60 * 1000;
   const workAccount = config.review?.sign_in ? new WorkAccountSignIn(config.review.sign_in, config.rbac) : null;
   const mode: SignInMode = workAccount ? 'work-account' : 'key';
+  const guideFile = config.review?.folder_file ?? DEFAULT_GUIDE_FILE;
 
   db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -314,6 +317,19 @@ export function createReviewHandler(options: ReviewOptions) {
     return path;
   }
 
+  /** May this person ask for a new folder inside `path`? They must be able to propose both pieces. */
+  const canCreateIn = (caller: CallerIdentity, path: string): boolean =>
+    path !== ''
+    && checkPermission(caller, 'propose', `${path}/new-folder/${guideFile}`).allowed
+    && checkPermission(caller, 'propose', `${path}/${guideFile}`).allowed;
+
+  /** A folder the person can see and may create folders in, or null. */
+  function creatableParent(caller: CallerIdentity, rawPath: string | null): string | null {
+    const path = cleanPath(rawPath);
+    if (!path || !canCreateIn(caller, path)) return null;
+    return readablePaths(caller).some((f) => f.path.startsWith(`${path}/`)) ? path : null;
+  }
+
   function showBrowse(res: ServerResponse, s: Session, rawPath: string | null): void {
     const path = cleanPath(rawPath);
     const all = readablePaths(s.caller);
@@ -345,7 +361,7 @@ export function createReviewHandler(options: ReviewOptions) {
       owned: canApprove(s.caller, `${prefix}${name}/new-document.md`),
     }));
     log.info('review:browsed', { caller: s.caller.id, path: path || '(all folders)' });
-    send(res, 200, browsePage(chromeFor(s), path, folderList, documents));
+    send(res, 200, browsePage(chromeFor(s), path, folderList, documents, canCreateIn(s.caller, path)));
   }
 
   function showDocument(res: ServerResponse, s: Session, rawPath: string | null): void {
@@ -382,6 +398,7 @@ export function createReviewHandler(options: ReviewOptions) {
   const FLASHES: Record<string, Flash> = {
     approved: { kind: 'ok', text: 'Approved. The document has been updated.' },
     rejected: { kind: 'ok', text: 'Rejected. The document was not changed.' },
+    proposed: { kind: 'ok', text: 'Sent for approval. The folder appears once someone else approves it.' },
   };
 
   return async function handleReview(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -491,6 +508,16 @@ export function createReviewHandler(options: ReviewOptions) {
         return;
       }
 
+      if (method === 'GET' && path === '/review/new-folder') {
+        const parent = creatableParent(session.caller, url.searchParams.get('parent'));
+        if (!parent) {
+          send(res, 404, messagePage(chromeFor(session), 'Folder not found', 'There is no folder here that you can add to.'));
+          return;
+        }
+        send(res, 200, newFolderPage(chromeFor(session), parent, guideFile, { name: '', purpose: '' }));
+        return;
+      }
+
       if (method === 'GET' && path === '/review/change') {
         const rootName = url.searchParams.get('root') ?? '';
         const branch = url.searchParams.get('branch') ?? '';
@@ -524,6 +551,24 @@ export function createReviewHandler(options: ReviewOptions) {
           ? 'You have signed out of the review page. You are still signed in to your work account in this browser.'
           : 'You have signed out.';
         send(res, 200, loginPage(undefined, mode, note), { 'Set-Cookie': cookieFor(req, '', 0) });
+        return;
+      }
+
+      if (path === '/review/new-folder') {
+        const parent = creatableParent(session.caller, form.get('parent'));
+        if (!parent) {
+          send(res, 404, messagePage(chromeFor(session), 'Folder not found', 'There is no folder here that you can add to.'));
+          return;
+        }
+        const values = { name: form.get('name') ?? '', purpose: form.get('purpose') ?? '' };
+        try {
+          const result = await proposeNewFolder(ctxFor(session.caller), { parent, ...values }, guideFile);
+          log.info('review:folder-proposed', { caller: session.caller.id, folder: result.folder, branch: result.branch });
+          redirect(res, '/review?done=proposed');
+        } catch (err) {
+          if (!(err instanceof ValidationError)) throw err;
+          send(res, 400, newFolderPage(chromeFor(session, { kind: 'err', text: err.message }), parent, guideFile, values));
+        }
         return;
       }
 

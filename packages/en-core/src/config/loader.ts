@@ -348,6 +348,7 @@ export function loadConfig(configPath: string): ResolvedConfig {
       enabled: validated.review.enabled,
       test_login: validated.review.test_login,
       session_minutes: validated.review.session_minutes,
+      folder_file: validated.review.folder_file,
       sign_in: validated.review.sign_in,
     },
     rbac: {

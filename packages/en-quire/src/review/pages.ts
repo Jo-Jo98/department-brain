@@ -410,7 +410,23 @@ export interface BrowseDocument {
   modified: string;
 }
 
-export function browsePage(chrome: Chrome, path: string, folders: BrowseFolder[], documents: BrowseDocument[]): string {
+export function newFolderPage(chrome: Chrome, parent: string, guideFile: string, values: { name: string; purpose: string }): string {
+  return layout('New folder', { ...chrome, section: 'browse' }, `
+${crumbsHtml(parent, true)}
+<h1>New folder in ${esc(parent.split('/').pop())}</h1>
+<form class="card" method="post" action="/review/new-folder">
+  <input type="hidden" name="csrf" value="${esc(chrome.csrf)}">
+  <input type="hidden" name="parent" value="${esc(parent)}">
+  <label for="name">Folder name</label>
+  <input id="name" name="name" type="text" maxlength="60" required value="${esc(values.name)}">
+  <label for="purpose">What is it for? One sentence.</label>
+  <textarea id="purpose" name="purpose" maxlength="300" required>${esc(values.purpose)}</textarea>
+  <button class="btn primary" type="submit">Send for approval</button>
+</form>
+<p class="muted">This asks for two things together: a new folder with its own ${esc(guideFile)}, and a line in ${esc(parent)}/${esc(guideFile)} that points to it, so AI tools know the folder exists and what it is for. Nothing changes until someone else approves it.</p>`);
+}
+
+export function browsePage(chrome: Chrome, path: string, folders: BrowseFolder[], documents: BrowseDocument[], canCreate = false): string {
   const folderRows = folders.map((f) => `<li><span><span class="kind" aria-hidden="true">▸</span>` +
     `<a href="${browseHref(f.path)}">${esc(f.name)}</a>${f.owned ? ' <span class="badge">You approve changes here</span>' : ''}</span>` +
     `<span class="muted">${f.documents} ${f.documents === 1 ? 'document' : 'documents'}</span></li>`).join('\n');
@@ -427,6 +443,7 @@ ${folders.length + documents.length > 0 ? `<div class="card"><ul class="tree">
 ${folderRows}
 ${docRows}
 </ul></div>` : ''}
+${canCreate ? `<p><a class="btn" href="/review/new-folder?parent=${encodeURIComponent(path)}">New folder here</a></p>` : ''}
 <p class="muted">You see only the folders you have been given. To change a document, ask your AI tool: the change then comes here for approval.</p>`);
 }
 
