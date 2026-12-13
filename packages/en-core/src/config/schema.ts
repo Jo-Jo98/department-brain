@@ -190,6 +190,12 @@ const DocumentRootSchema = z.object({
   git: RootGitSchema.prefault({}),
 });
 
+const ApprovalSchema = z.object({
+  // When false (the default), a caller cannot approve a proposal they made
+  // themselves: every change needs a second person.
+  allow_self_approval: z.boolean().default(false),
+});
+
 export const ConfigSchema = z.object({
   document_roots: z.record(z.string(), DocumentRootSchema),
   database: z.string().optional(), // Path to .enquire.db; defaults to next to config file
@@ -207,6 +213,7 @@ export const ConfigSchema = z.object({
   citation: CitationSchema.prefault({}),
   rbac: RbacSchema.prefault({}),
   auth: AuthSchema.prefault({}),
+  approval: ApprovalSchema.prefault({}),
 });
 
 export type RawConfig = z.input<typeof ConfigSchema>;

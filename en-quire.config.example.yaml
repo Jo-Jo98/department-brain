@@ -40,6 +40,13 @@ document_roots:
 # doc_outline, doc_read_section, doc_read, or doc_find_replace preview.
 require_read_before_write: true     # default: true. Set false to disable.
 
+# Approval rules for proposals.
+# With allow_self_approval false (the default), a caller cannot approve a
+# proposal they made themselves, so every change needs a second person. The
+# merge commit for every approval records `Approved-by:` and `Proposed-by:`.
+approval:
+  allow_self_approval: false
+
 # Server transport
 transport: stdio                    # stdio | streamable-http
 port: 3100                          # Port for streamable-http transport

@@ -232,6 +232,15 @@ export interface ResolvedConfig {
    * literals in tests stay valid.
    */
   auth?: ResolvedAuthConfig;
+  /**
+   * Approval rules. Always populated by the loader (self-approval blocked
+   * unless configured otherwise). Optional on the type so existing
+   * `ResolvedConfig` literals in tests stay valid; when absent, self-approval
+   * is blocked.
+   */
+  approval?: {
+    allow_self_approval: boolean;
+  };
 }
 
 /** A single role binding: one selector → one or more roles. */
