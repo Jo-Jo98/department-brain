@@ -233,6 +233,38 @@ export function loadConfig(configPath: string): ResolvedConfig {
     };
   }
 
+  // Review page. It needs the HTTP transport and a way to sign in. The only
+  // sign-in available so far is the test login, which accepts a caller key
+  // in a browser form, so it is refused anywhere but loopback.
+  if (validated.review.enabled) {
+    if (validated.transport !== 'streamable-http') {
+      throw new ValidationError(
+        `review.enabled requires transport: streamable-http (the review page is served over HTTP).`,
+      );
+    }
+    if (!validated.review.test_login) {
+      throw new ValidationError(
+        `review.enabled needs a sign-in method. The only one available is review.test_login: true, ` +
+        `which is for local testing on loopback.`,
+      );
+    }
+    const loopback = ['127.0.0.1', '::1', 'localhost'].includes(validated.listen_host);
+    if (!loopback || validated.auth.mode !== 'bearer') {
+      throw new ValidationError(
+        `review.test_login is for local testing only: it requires listen_host to be loopback ` +
+        `(127.0.0.1, ::1 or localhost) and auth.mode: bearer. ` +
+        `Got listen_host "${validated.listen_host}", auth.mode "${validated.auth.mode}".`,
+      );
+    }
+  }
+  // Without the tools and without the page, nobody could decide a proposal.
+  if (!validated.approval.agents_can_approve && !validated.review.enabled) {
+    throw new ValidationError(
+      `approval.agents_can_approve: false removes the approve and reject tools, so review.enabled ` +
+      `must be true. Otherwise no proposal could ever be approved.`,
+    );
+  }
+
   // Resolve database path (defaults to .enquire.db next to config file)
   const database = validated.database
     ? resolve(configDir, validated.database)
@@ -266,6 +298,12 @@ export function loadConfig(configPath: string): ResolvedConfig {
     require_read_before_write: validated.require_read_before_write,
     approval: {
       allow_self_approval: validated.approval.allow_self_approval,
+      agents_can_approve: validated.approval.agents_can_approve,
+    },
+    review: {
+      enabled: validated.review.enabled,
+      test_login: validated.review.test_login,
+      session_minutes: validated.review.session_minutes,
     },
     rbac: {
       roles: validated.rbac.roles,

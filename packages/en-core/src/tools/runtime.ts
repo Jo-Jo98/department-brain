@@ -101,6 +101,19 @@ export function extractArgsSummary(args: unknown): Record<string, string> {
 }
 
 /**
+ * The tools an agent is offered. When `approval.agents_can_approve` is false,
+ * the approve and reject tools are left out, so a decision on a proposal can
+ * only be made by a person on the review page.
+ */
+export function agentVisibleTools(
+  tools: ToolDefinition[],
+  config: ToolContext['config'] | undefined,
+): ToolDefinition[] {
+  if (config?.approval?.agents_can_approve !== false) return tools;
+  return tools.filter((t) => !/_proposal_(approve|reject)$/.test(t.name));
+}
+
+/**
  * Bind every tool in the registry to the MCP server, wrapping each handler
  * with logging and error conversion.
  */
@@ -109,7 +122,7 @@ export function attachRegistry(
   registry: ToolRegistry,
   ctx: ToolContext,
 ): void {
-  for (const tool of registry.all()) {
+  for (const tool of agentVisibleTools(registry.all(), ctx.config)) {
     server.registerTool(
       tool.name,
       {

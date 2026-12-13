@@ -1,0 +1,417 @@
+// Copyright (c) 2026 Department Brain contributors. MIT License — see LICENSE
+/**
+ * The review page: where a person approves or rejects proposed changes.
+ *
+ * Rules enforced here, on top of the ones in the core approve handler:
+ *   - A decision needs a signed-in browser session and a matching CSRF token.
+ *   - The reviewer must hold `approve` on EVERY file the proposal touches,
+ *     not only the file the proposal is named after.
+ *   - A change with hidden-text warnings needs an explicit acknowledgement.
+ *   - A change too large to show in full cannot be approved here.
+ *   - A rejection needs a reason.
+ * The core handler adds: `approve` permission on the target file, no
+ * self-approval, a clean merge, and the Approved-by / Proposed-by record.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type Database from 'better-sqlite3';
+import {
+  checkPermission,
+  parseProposalBranch,
+  parseCommitMessage,
+  handleProposalApprove,
+  handleProposalReject,
+  EnquireError,
+  getLogger,
+  getProductName,
+} from '@nullproof-studio/en-core';
+import type {
+  AuthBackend,
+  CallerIdentity,
+  ResolvedConfig,
+  RootContext,
+  ToolContext,
+} from '@nullproof-studio/en-core';
+import { parseUnifiedDiff, touchedPaths, type DiffFile } from './unified-diff.js';
+import { scanAddedText, hasWarnings, type Finding } from './hidden-text.js';
+import {
+  CSS, MAX_ROWS, loginPage, queuePage, changePage, messagePage,
+  type Chrome, type ChangeView, type Decision, type Flash, type QueueItem,
+} from './pages.js';
+
+export interface ReviewOptions {
+  config: ResolvedConfig;
+  db: Database.Database;
+  roots: Record<string, RootContext>;
+  authBackend: AuthBackend;
+}
+
+interface Session {
+  caller: CallerIdentity;
+  csrf: string;
+  expires: number;
+}
+
+const COOKIE = 'dbr_session';
+const MAX_FORM_BYTES = 64 * 1024;
+const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store',
+};
+
+const sameId = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+function safeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function readCookie(req: IncomingMessage, name: string): string | undefined {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim();
+  }
+  return undefined;
+}
+
+async function readForm(req: IncomingMessage): Promise<URLSearchParams | null> {
+  const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/x-www-form-urlencoded') return null;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    size += buf.length;
+    if (size > MAX_FORM_BYTES) return null;
+    chunks.push(buf);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString('utf-8'));
+}
+
+/** Merge per-file findings into one list, adding up counts. */
+function mergeFindings(lists: Finding[][]): Finding[] {
+  const byId = new Map<string, Finding>();
+  for (const list of lists) {
+    for (const f of list) {
+      const prev = byId.get(f.id);
+      if (!prev) { byId.set(f.id, { ...f, examples: [...f.examples] }); continue; }
+      prev.count += f.count;
+      if (f.severity === 'warn') { prev.severity = 'warn'; prev.detail = f.detail; }
+      prev.examples = [...new Set([...prev.examples, ...f.examples])].slice(0, 8);
+    }
+  }
+  return [...byId.values()].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'warn' ? -1 : 1));
+}
+
+export function createReviewHandler(options: ReviewOptions) {
+  const { config, db, roots, authBackend } = options;
+  const log = getLogger();
+  const sessions = new Map<string, Session>();
+  const loginFailures = new Map<string, { count: number; resetAt: number }>();
+  const sessionMs = (config.review?.session_minutes ?? 30) * 60 * 1000;
+
+  db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    decided_at TEXT NOT NULL,
+    root TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    file TEXT NOT NULL,
+    proposer TEXT NOT NULL,
+    decided_by TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    note TEXT
+  )`);
+  const insertDecision = db.prepare(
+    `INSERT INTO review_decisions (decided_at, root, branch, file, proposer, decided_by, decision, note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const recentDecisions = db.prepare(
+    `SELECT decided_at, file, proposer, decided_by, decision, note FROM review_decisions ORDER BY id DESC LIMIT 200`,
+  );
+
+  const send = (res: ServerResponse, status: number, html: string, extra: Record<string, string> = {}) => {
+    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS, ...extra });
+    res.end(html);
+  };
+  const redirect = (res: ServerResponse, to: string, extra: Record<string, string> = {}) => {
+    res.writeHead(303, { Location: to, ...SECURITY_HEADERS, ...extra });
+    res.end();
+  };
+
+  const sessionOf = (req: IncomingMessage): { id: string; session: Session } | null => {
+    const id = readCookie(req, COOKIE);
+    if (!id) return null;
+    const session = sessions.get(id);
+    if (!session) return null;
+    if (session.expires < Date.now()) { sessions.delete(id); return null; }
+    session.expires = Date.now() + sessionMs;
+    return { id, session };
+  };
+
+  const cookieFor = (req: IncomingMessage, id: string, maxAgeSeconds: number): string => {
+    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    return `${COOKIE}=${id}; Path=/review; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure}`;
+  };
+
+  /** A browser sends Origin on form posts. If present, it must be this site. */
+  const sameOrigin = (req: IncomingMessage): boolean => {
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    try { return new URL(origin).host === req.headers.host; } catch { return false; }
+  };
+
+  const ctxFor = (caller: CallerIdentity): ToolContext => ({ config, roots, caller, db });
+
+  async function loadProposals(): Promise<QueueItem[]> {
+    const items: QueueItem[] = [];
+    for (const [rootName, rootCtx] of Object.entries(roots)) {
+      const git = rootCtx.git;
+      if (!git?.available) continue;
+      for (const branch of await git.listBranches('propose/')) {
+        try {
+          const { caller: proposer, file, timestamp } = parseProposalBranch(branch, rootName);
+          let created = timestamp;
+          let operation = '';
+          let target = '';
+          let note = '';
+          let summary = '';
+          try {
+            const tip = await git.getProposalTipCommit(branch);
+            created = tip.authorDate;
+            summary = tip.diffSummary;
+            const meta = parseCommitMessage(tip.message);
+            if (meta) { operation = meta.operation; target = meta.target; note = meta.userMessage ?? ''; }
+          } catch (err) {
+            log.warn('review:tip-inspection-failed', { branch, error: String(err) });
+          }
+          items.push({ root: rootName, branch, file, proposer, created, operation, target, note, summary });
+        } catch {
+          // Not a well-formed proposal branch. Ignore it.
+        }
+      }
+    }
+    return items.sort((a, b) => a.created.localeCompare(b.created));
+  }
+
+  const canApprove = (caller: CallerIdentity, path: string): boolean => checkPermission(caller, 'approve', path).allowed;
+
+  /** Build everything the change page needs, or null if this person may not see the proposal. */
+  async function buildView(caller: CallerIdentity, rootName: string, branch: string): Promise<ChangeView | null> {
+    const item = (await loadProposals()).find((p) => p.root === rootName && p.branch === branch);
+    if (!item) return null;
+    const own = sameId(caller.id, item.proposer);
+    const owner = canApprove(caller, item.file);
+    if (!own && !owner) return null;
+
+    const git = roots[rootName].git!;
+    const files: DiffFile[] = parseUnifiedDiff(await git.getDiff(branch));
+    const findings = mergeFindings(files.map((f) => scanAddedText(f.addedText)));
+    const rowCount = files.reduce((n, f) => n + f.rows.length, 0);
+    const truncated = rowCount > MAX_ROWS;
+
+    const blockers: string[] = [];
+    if (own) blockers.push('You asked for this change, so someone else has to approve it.');
+    const notOwned = touchedPaths(files).map((p) => `${rootName}/${p}`).filter((p) => !canApprove(caller, p));
+    if (!own && notOwned.length > 0) {
+      blockers.push(`It also changes documents you do not own: ${notOwned.join(', ')}.`);
+    }
+    if (files.length === 0) blockers.push('It contains no changes.');
+    if (files.some((f) => f.binary)) blockers.push('It contains a file that is not text and cannot be shown here.');
+    if (truncated) blockers.push('It is too large to show in full on this page.');
+    try {
+      const merge = await git.checkMergeable(branch);
+      if (!merge.can_merge) {
+        blockers.push('The document has changed since this was asked for. The change has to be made again on the current version.');
+      }
+    } catch (err) {
+      log.warn('review:mergeable-check-failed', { branch, error: String(err) });
+      blockers.push('It could not be checked against the current version of the document.');
+    }
+
+    return {
+      item, files, findings, blockers, truncated,
+      needsAck: hasWarnings(findings),
+      canDecide: owner && !own,
+    };
+  }
+
+  const chromeFor = (s: Session, flash?: Flash): Chrome => ({ who: s.caller.id, csrf: s.csrf, flash });
+
+  async function showQueue(res: ServerResponse, s: Session, flash?: Flash): Promise<void> {
+    const all = await loadProposals();
+    const mine = all.filter((p) => sameId(s.caller.id, p.proposer));
+    const waiting = all.filter((p) => !sameId(s.caller.id, p.proposer) && canApprove(s.caller, p.file));
+    const decided = (recentDecisions.all() as Decision[])
+      .filter((d) => sameId(s.caller.id, d.proposer) || sameId(s.caller.id, d.decided_by) || canApprove(s.caller, d.file))
+      .slice(0, 10);
+    send(res, 200, queuePage(chromeFor(s, flash), waiting, mine, decided));
+  }
+
+  const FLASHES: Record<string, Flash> = {
+    approved: { kind: 'ok', text: 'Approved. The document has been updated.' },
+    rejected: { kind: 'ok', text: 'Rejected. The document was not changed.' },
+  };
+
+  return async function handleReview(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const path = url.pathname.replace(/\/+$/, '') || '/review';
+    const method = req.method ?? 'GET';
+
+    try {
+      if (method === 'GET' && path === '/review/style.css') {
+        res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+        res.end(CSS);
+        return;
+      }
+
+      if (method === 'POST' && !sameOrigin(req)) {
+        send(res, 403, messagePage({}, 'Request refused', 'This request did not come from the review page.'));
+        return;
+      }
+
+      if (method === 'POST' && path === '/review/login') {
+        const ip = req.socket.remoteAddress ?? 'unknown';
+        const now = Date.now();
+        const fail = loginFailures.get(ip);
+        if (fail && fail.resetAt > now && fail.count >= LOGIN_MAX_FAILURES) {
+          send(res, 429, loginPage('Too many attempts. Wait a few minutes and try again.'));
+          return;
+        }
+        const form = await readForm(req);
+        const key = form?.get('key')?.trim() ?? '';
+        const outcome = key ? await authBackend.authenticate(`Bearer ${key}`) : null;
+        if (!outcome || !outcome.ok) {
+          const entry = fail && fail.resetAt > now ? fail : { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+          entry.count++;
+          loginFailures.set(ip, entry);
+          log.warn('review:login-failed', { ip });
+          send(res, 401, loginPage('That key was not recognised.'));
+          return;
+        }
+        loginFailures.delete(ip);
+        const id = randomBytes(32).toString('hex');
+        sessions.set(id, { caller: outcome.caller, csrf: randomBytes(32).toString('hex'), expires: now + sessionMs });
+        log.info('review:login', { caller: outcome.caller.id });
+        redirect(res, '/review', { 'Set-Cookie': cookieFor(req, id, Math.floor(sessionMs / 1000)) });
+        return;
+      }
+
+      const current = sessionOf(req);
+
+      if (!current) {
+        if (method === 'GET') {
+          send(res, path === '/review' ? 200 : 401, loginPage());
+        } else {
+          send(res, 401, loginPage('Your session has ended. Sign in again.'));
+        }
+        return;
+      }
+      const { id: sessionId, session } = current;
+
+      if (method === 'GET' && path === '/review') {
+        await showQueue(res, session, FLASHES[url.searchParams.get('done') ?? '']);
+        return;
+      }
+
+      if (method === 'GET' && path === '/review/change') {
+        const rootName = url.searchParams.get('root') ?? '';
+        const branch = url.searchParams.get('branch') ?? '';
+        const view = Object.hasOwn(roots, rootName) ? await buildView(session.caller, rootName, branch) : null;
+        if (!view) {
+          send(res, 404, messagePage(chromeFor(session), 'Change not found', 'It may already have been approved or rejected, or it is not yours to review.'));
+          return;
+        }
+        log.info('review:viewed', { caller: session.caller.id, branch, file: view.item.file });
+        send(res, 200, changePage(chromeFor(session), view));
+        return;
+      }
+
+      if (method !== 'POST') {
+        send(res, 404, messagePage(chromeFor(session), 'Page not found', 'There is nothing at this address.'));
+        return;
+      }
+
+      // Every remaining route changes something, so it needs the CSRF token.
+      const form = await readForm(req);
+      if (!form || !safeEqual(form.get('csrf') ?? '', session.csrf)) {
+        log.warn('review:csrf-rejected', { caller: session.caller.id, path });
+        send(res, 403, messagePage(chromeFor(session), 'Request refused', 'The page was out of date. Go back, reload it and try again.'));
+        return;
+      }
+
+      if (path === '/review/logout') {
+        sessions.delete(sessionId);
+        log.info('review:logout', { caller: session.caller.id });
+        send(res, 200, loginPage(), { 'Set-Cookie': cookieFor(req, '', 0) });
+        return;
+      }
+
+      if (path === '/review/approve' || path === '/review/reject') {
+        const rootName = form.get('root') ?? '';
+        const branch = form.get('branch') ?? '';
+        const view = Object.hasOwn(roots, rootName) ? await buildView(session.caller, rootName, branch) : null;
+        if (!view) {
+          send(res, 404, messagePage(chromeFor(session), 'Change not found', 'It may already have been approved or rejected, or it is not yours to review.'));
+          return;
+        }
+        const who = session.caller.id;
+        const base = { caller: who, branch, file: view.item.file };
+
+        if (path === '/review/reject') {
+          const reason = (form.get('reason') ?? '').trim().slice(0, 500);
+          if (!view.canDecide) {
+            send(res, 403, changePage(chromeFor(session, { kind: 'err', text: 'You cannot reject this change.' }), view));
+            return;
+          }
+          if (!reason) {
+            send(res, 400, changePage(chromeFor(session, { kind: 'err', text: 'Give a reason so the person who asked knows what to change.' }), view));
+            return;
+          }
+          await handleProposalReject({ branch, reason, root: rootName }, ctxFor(session.caller));
+          insertDecision.run(new Date().toISOString(), rootName, branch, view.item.file, view.item.proposer, who, 'rejected', reason);
+          log.info('review:rejected', { ...base, reason });
+          redirect(res, '/review?done=rejected');
+          return;
+        }
+
+        if (view.blockers.length > 0) {
+          log.warn('review:approve-blocked', { ...base, blockers: view.blockers });
+          send(res, 403, changePage(chromeFor(session), view));
+          return;
+        }
+        if (view.needsAck && form.get('ack') !== '1') {
+          send(res, 400, changePage(chromeFor(session, { kind: 'err', text: 'Read the warnings and tick the box before you approve.' }), view));
+          return;
+        }
+        const note = (form.get('note') ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
+        const subject = `[${getProductName()}] Approve proposal: ${branch}`;
+        await handleProposalApprove(
+          { branch, root: rootName, message: note ? `${subject}\n\n${note}` : subject },
+          ctxFor(session.caller),
+        );
+        insertDecision.run(new Date().toISOString(), rootName, branch, view.item.file, view.item.proposer, who, 'approved', note || null);
+        log.info('review:approved', base);
+        redirect(res, '/review?done=approved');
+        return;
+      }
+
+      send(res, 404, messagePage(chromeFor(session), 'Page not found', 'There is nothing at this address.'));
+    } catch (err) {
+      const current = sessionOf(req);
+      const chrome = current ? chromeFor(current.session) : {};
+      if (err instanceof EnquireError) {
+        log.warn('review:refused', { code: err.code, message: err.message });
+        send(res, 409, messagePage(chrome, 'That did not work', err.message));
+        return;
+      }
+      log.error('review:error', { error: String(err) });
+      send(res, 500, messagePage(chrome, 'Something went wrong', 'The change was not made. Try again, and tell whoever runs this service if it keeps happening.'));
+    }
+  };
+}

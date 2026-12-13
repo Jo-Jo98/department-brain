@@ -170,11 +170,11 @@ describe('config loader', () => {
   }
 
   it('blocks self-approval when the approval block is absent', () => {
-    expect(loadConfig(writeConfig('')).approval).toEqual({ allow_self_approval: false });
+    expect(loadConfig(writeConfig('')).approval).toMatchObject({ allow_self_approval: false });
   });
 
   it('reads approval.allow_self_approval', () => {
     expect(loadConfig(writeConfig('approval:\n  allow_self_approval: true\n')).approval)
-      .toEqual({ allow_self_approval: true });
+      .toMatchObject({ allow_self_approval: true });
   });
 });

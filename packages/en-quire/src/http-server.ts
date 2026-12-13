@@ -14,6 +14,7 @@ import type {
   RootContext,
   EmbeddingsClient,
 } from '@nullproof-studio/en-core';
+import { createReviewHandler } from './review/handler.js';
 
 /**
  * Factory that builds the HTTP request handler for the MCP streamable-http
@@ -68,6 +69,11 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
   const authBackend = createAuthBackend(config, realm);
   const discoveryDocs = new Map(authBackend.discovery().map((d) => [d.path, d.body]));
 
+  // Browser review page (approve / reject proposals), when enabled.
+  const review = config.review?.enabled
+    ? createReviewHandler({ config, db, roots, authBackend })
+    : null;
+
   const denyAuth = (res: ServerResponse, status: 401 | 403, reason: string) => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (status === 401) headers['WWW-Authenticate'] = authBackend.challenge();
@@ -97,6 +103,11 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
     if (req.method === 'GET' && discoveryDocs.has(url.pathname)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(discoveryDocs.get(url.pathname)));
+      return;
+    }
+
+    if (review && (url.pathname === '/review' || url.pathname.startsWith('/review/'))) {
+      await review(req, res, url);
       return;
     }
 

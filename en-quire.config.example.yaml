@@ -44,8 +44,25 @@ require_read_before_write: true     # default: true. Set false to disable.
 # With allow_self_approval false (the default), a caller cannot approve a
 # proposal they made themselves, so every change needs a second person. The
 # merge commit for every approval records `Approved-by:` and `Proposed-by:`.
+#
+# With agents_can_approve false, the approve and reject tools are not offered
+# to agents at all. Decisions are then made only by a person on the review
+# page, so `review.enabled` must be true.
 approval:
   allow_self_approval: false
+  agents_can_approve: true
+
+# Review page: a browser page at /review where a person approves or rejects
+# proposals (HTTP transport only). It shows the old and new text side by side,
+# marks hidden characters, and warns about text a reader would not see.
+#
+# test_login signs people in with a caller key typed into a form. It is for
+# local testing only and is refused unless listen_host is loopback and
+# auth.mode is bearer. No other sign-in method is available yet.
+review:
+  enabled: false
+  test_login: false
+  session_minutes: 30               # minutes a session lasts without activity
 
 # Server transport
 transport: stdio                    # stdio | streamable-http

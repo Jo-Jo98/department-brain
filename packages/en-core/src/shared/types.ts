@@ -240,6 +240,17 @@ export interface ResolvedConfig {
    */
   approval?: {
     allow_self_approval: boolean;
+    /** False removes the approve and reject tools from what agents are offered. */
+    agents_can_approve?: boolean;
+  };
+  /**
+   * The browser review page. Always populated by the loader (disabled by
+   * default). Optional on the type so existing literals in tests stay valid.
+   */
+  review?: {
+    enabled: boolean;
+    test_login: boolean;
+    session_minutes: number;
   };
 }
 
