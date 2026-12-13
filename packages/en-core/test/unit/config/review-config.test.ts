@@ -82,8 +82,46 @@ describe('review and approval settings', () => {
       expect(() => load(both('sub', 'sub', 'https://login.example.com/realms/dept'))).not.toThrow();
     });
 
-    it('leave two unrelated sign-in services alone', () => {
-      expect(() => load(both('sub', 'email', 'https://login.example.com/a', 'https://login.example.com/b'))).not.toThrow();
+    it('leave two unrelated sign-in services alone, but say that they cannot be connected', () => {
+      const warned: string[] = [];
+      const original = console.warn;
+      console.warn = (m: unknown) => { warned.push(String(m)); };
+      try {
+        expect(() => load(both('sub', 'email', 'https://login.example.com/a', 'https://login.example.com/b'))).not.toThrow();
+      } finally {
+        console.warn = original;
+      }
+      expect(warned.join('\n')).toMatch(/no auth provider uses the same sign-in\s+service/);
+    });
+
+    // One Entra tenant writes its issuer in several ways. The page uses the
+    // v2 form. A tool door whose app still issues v1 tokens uses another.
+    const TENANT = 'aaaabbbb-0000-cccc-1111-dddd2222eeee';
+    const V1 = `https://sts.windows.net/${TENANT}/`;
+    const V2_UPPER = `https://login.microsoftonline.com/${TENANT.toUpperCase()}/v2.0/`;
+
+    it('treat the v1 and v2 forms of one Entra tenant as the same sign-in service', () => {
+      expect(() => load(both('sub', 'sub', ENTRA, V1))).toThrow(/subject_claim: oid/);
+      expect(() => load(both('oid', 'sub', ENTRA, V1))).toThrow(/known by two ids/);
+      expect(() => load(both('oid', 'oid', ENTRA, V1))).not.toThrow();
+      expect(() => load(both('sub', 'sub', ENTRA, V2_UPPER))).toThrow(/subject_claim: oid/);
+    });
+
+    it('do not confuse two different Entra tenants', () => {
+      const other = 'https://sts.windows.net/99999999-0000-cccc-1111-dddd2222eeee/';
+      expect(() => load(both('oid', 'sub', ENTRA, other))).not.toThrow();
+    });
+
+    it('warn when people sign in on the page while agents use fixed keys', () => {
+      const warned: string[] = [];
+      const original = console.warn;
+      console.warn = (m: unknown) => { warned.push(String(m)); };
+      try {
+        load(signIn());
+      } finally {
+        console.warn = original;
+      }
+      expect(warned.join('\n')).toMatch(/agents use fixed keys/);
     });
   });
 

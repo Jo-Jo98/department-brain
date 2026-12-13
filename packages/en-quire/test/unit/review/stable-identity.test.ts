@@ -302,6 +302,35 @@ describe('how long a session lasts', () => {
     expect((await post('/review/approve', { csrf: s.csrf, root: 'docs', branch: 'x' }, s.cookie)).status).toBe(401);
   });
 
+  it('keeps the browser cookie in step: the idle limit from each request, never past the hard limit', async () => {
+    const maxAge = (r: Reply): number => {
+      const raw = r.headers.getSetCookie().find((c) => c.startsWith('dbr_session='))!;
+      return Number(/Max-Age=(\d+)/.exec(raw)![1]);
+    };
+    const s = await sessionFor(manager(ALICE, 'alice@example.com'));
+    const signedInAt = Date.now();
+    const clock = vi.spyOn(Date, 'now');
+    // Ten minutes in: the cookie is renewed for the full 30-minute idle limit.
+    clock.mockReturnValue(signedInAt + 10 * 60_000);
+    expect(maxAge(await get('/review', s.cookie))).toBeGreaterThan(29 * 60);
+    // Fifty minutes in: only ten minutes are left before the 60-minute hard limit.
+    clock.mockReturnValue(signedInAt + 35 * 60_000);
+    await get('/review', s.cookie);
+    clock.mockReturnValue(signedInAt + 50 * 60_000);
+    const late = maxAge(await get('/review', s.cookie));
+    expect(late).toBeGreaterThan(9 * 60);
+    expect(late).toBeLessThanOrEqual(10 * 60);
+  });
+
+  it('clears the cookie on sign-out', async () => {
+    const s = await sessionFor(manager(ALICE, 'alice@example.com'));
+    const out = await post('/review/logout', { csrf: s.csrf }, s.cookie);
+    const raw = out.headers.getSetCookie().filter((c) => c.startsWith('dbr_session='));
+    expect(raw).toHaveLength(1);
+    expect(raw[0]).toContain('dbr_session=;');
+    expect(raw[0]).toContain('Max-Age=0');
+  });
+
   it('still ends after 30 minutes without use', async () => {
     const s = await sessionFor(manager(ALICE, 'alice@example.com'));
     const signedInAt = Date.now();

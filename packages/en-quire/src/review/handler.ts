@@ -520,6 +520,13 @@ export function createReviewHandler(options: ReviewOptions) {
       }
       const { id: sessionId, session } = current;
 
+      // Keep the browser's cookie in step with the session. It lasts for the
+      // idle limit from this request, and never past the hard limit. Without
+      // this the cookie would lapse a fixed time after sign-in, however busy
+      // the person was. Signing out replaces this header with one that clears it.
+      const remainingMs = Math.min(sessionMs, session.started + sessionMaxMs - Date.now());
+      res.setHeader('Set-Cookie', cookieFor(req, sessionId, Math.max(1, Math.floor(remainingMs / 1000))));
+
       if (method === 'GET' && path === '/review') {
         await showQueue(res, session, FLASHES[url.searchParams.get('done') ?? '']);
         return;

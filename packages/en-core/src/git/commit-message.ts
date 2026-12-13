@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Nullproof Studio. MIT License — see LICENSE
 import { getProductName } from '../shared/logger.js';
 import { ValidationError } from '../shared/errors.js';
+import { isUsableCallerId } from '../shared/caller-names.js';
 
 export interface CommitMessageParams {
   operation: string;
@@ -54,6 +55,15 @@ export function buildCommitMessage(params: CommitMessageParams): string {
  * is the file path.
  */
 export function buildProposalBranch(caller: string, filePath: string): string {
+  // The branch name is parsed later to learn who proposed. A caller id with
+  // a `/` in it would be read back as a shorter id and a different file, and
+  // the rule against approving your own change would compare the wrong id.
+  if (!isUsableCallerId(caller)) {
+    throw new ValidationError(
+      `This caller id cannot be used to propose a change. A caller id must start with a letter or digit ` +
+      `and hold only letters, digits and . _ @ + = -`,
+    );
+  }
   const timestamp = new Date().toISOString()
     .replace(/[-:]/g, '')
     .replace(/\.\d+Z$/, 'Z');

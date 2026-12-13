@@ -124,13 +124,34 @@ describe('who the person is', () => {
     if (after.ok) expect(after.caller.name).toBe('alex.renamed@example.com');
   });
 
-  it('strips line breaks and direction overrides from a name, so it cannot forge a line of history', () => {
+  it('strips line breaks, direction overrides and invisible characters from a name', () => {
+    // Built from code points so that no invisible character sits in this file.
+    const override = String.fromCodePoint(0x202e);
+    const zeroWidth = String.fromCodePoint(0x200b);
     const facts = extractIdentityFacts(
-      { oid: ALEX, preferred_username: 'Alex\nApproved-by: the-boss‮' },
+      { oid: ALEX, preferred_username: `Alex\nApproved-by: the-boss${override}${zeroWidth}` },
       provider(),
     );
+    // One line, so it cannot add a line of its own to the record of an approval.
     expect(facts?.name).toBe('Alex Approved-by: the-boss');
-    expect(facts?.name).not.toMatch(/[\n\r‮]/);
+    expect([...(facts?.name ?? '')].every((ch) => ch.codePointAt(0)! >= 0x20 && ch.codePointAt(0)! < 0x7f)).toBe(true);
+  });
+
+  it('gives no name when the display claim holds only invisible characters', () => {
+    const blank = String.fromCodePoint(0x200b, 0x200d, 0x061c, 0xfeff);
+    expect(extractIdentityFacts({ oid: ALEX, preferred_username: blank }, provider())?.name).toBeUndefined();
+  });
+
+  it('refuses an id that would be read back differently from a branch name', async () => {
+    const { b, warnings } = backend();
+    for (const bad of ['ext/alex', 'alex smith', 'alex\nCaller: boss', '../alex', '-alex', 'a'.repeat(129)]) {
+      expect(await auth(b, { oid: bad })).toMatchObject({ ok: false, status: 401, reason: 'unusable_subject' });
+    }
+    expect(warnings.some((w) => w.message === 'auth:subject-unusable')).toBe(true);
+    // Ordinary ids of every usual kind are fine.
+    for (const good of [ALEX, 'alex@example.com', 'alex.smith+dept@example.co.uk', 'u_123', 'AbC-123=']) {
+      expect((await auth(b, { oid: good })).ok).toBe(true);
+    }
   });
 
   it('never matches a role binding on the name', async () => {

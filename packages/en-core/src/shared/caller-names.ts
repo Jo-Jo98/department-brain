@@ -14,6 +14,23 @@
 import type Database from 'better-sqlite3';
 import type { CallerIdentity } from './types.js';
 
+/**
+ * Can this id be used as a caller id?
+ *
+ * A caller id becomes one segment of a proposal branch name
+ * (`propose/<id>/<path>/<time>`) and one line of a commit message, and the
+ * branch name is later parsed to learn who proposed. An id with a `/` in it
+ * would be read back as a different, shorter id, and the rule against
+ * approving your own change compares against that. An id with a line break
+ * could add lines to a commit message. So an id must start with a letter or
+ * digit and hold only letters, digits and `. _ @ + = -`, up to 128 characters.
+ * Object ids, usernames, email addresses and ordinary subject values all fit.
+ */
+export function isUsableCallerId(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._@+=-]{0,127}$/.test(id)
+    && !id.includes('..') && !id.endsWith('.') && !id.endsWith('.lock');
+}
+
 const ready = new WeakSet<Database.Database>();
 
 function ensure(db: Database.Database): void {

@@ -6,6 +6,7 @@ import { resolveScopes, type IdentityFacts } from './roles.js';
 import type { AuthBackend, AuthOutcome, DiscoveryDocument } from './auth-backend.js';
 import { assessJwsAlgorithm, RECOMMENDED_JWS_ALGORITHMS } from './jws-algorithms.js';
 import { getLogger } from '../shared/logger.js';
+import { isUsableCallerId } from '../shared/caller-names.js';
 
 /**
  * JWS algorithm accepted when a provider sets no `algorithms`. Kept as a
@@ -27,12 +28,33 @@ function toStringArray(value: unknown): string[] {
   return [];
 }
 
+/**
+ * Is this code point unsafe in a name that is shown to people and written on
+ * one line of history? Control characters (line breaks among them) could add
+ * a line to a commit message. Direction overrides could reorder what a reader
+ * sees. Invisible characters could make a name look blank, or make two
+ * different names look the same. Written as numbers so that no invisible
+ * character sits in this source file.
+ */
+function unsafeInName(cp: number): boolean {
+  return cp <= 0x1f
+    || (cp >= 0x7f && cp <= 0x9f)
+    || cp === 0xad || cp === 0x034f || cp === 0x061c || cp === 0x180e
+    || (cp >= 0x200b && cp <= 0x200f)
+    || (cp >= 0x2028 && cp <= 0x202e)
+    || (cp >= 0x2060 && cp <= 0x206f)
+    || cp === 0x3164 || cp === 0xfeff || cp === 0xffa0
+    || (cp >= 0xe0000 && cp <= 0xe01ef);
+}
+
 /** A display name fit to show and to write on one line of history. */
 function cleanName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
-  // Control characters (including line breaks) and bidirectional overrides
-  // could forge a line of history or reorder what a reader sees.
-  const name = value.replace(/[\u0000-\u001f\u007f-\u009f‎‏‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim();
+  let kept = '';
+  for (const ch of value.slice(0, 1000)) {
+    kept += unsafeInName(ch.codePointAt(0)!) ? ' ' : ch;
+  }
+  const name = kept.replace(/\s+/g, ' ').trim();
   return name.length > 0 ? name.slice(0, 120) : undefined;
 }
 
@@ -245,6 +267,13 @@ export class OAuthExternalBackend implements AuthBackend {
       if (!facts) {
         this.warn('auth:subject-missing', { issuer: provider.issuer, claim: provider.subject_claim });
         return { ok: false, status: 401, reason: 'missing_subject_claim' };
+      }
+      // The id becomes part of a branch name that is parsed later to learn
+      // who proposed a change. An id that would be read back differently is
+      // refused here, before it can propose anything.
+      if (!isUsableCallerId(facts.subject)) {
+        this.warn('auth:subject-unusable', { issuer: provider.issuer, claim: provider.subject_claim });
+        return { ok: false, status: 401, reason: 'unusable_subject' };
       }
 
       const rbac = this.rbac ?? EMPTY_RBAC;

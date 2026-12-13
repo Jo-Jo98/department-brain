@@ -56,17 +56,43 @@ function loadPinnedJwks(file: string, configDir: string, issuer: string): Resolv
  */
 const MUTABLE_SUBJECT_CLAIMS = new Set(['preferred_username', 'email', 'upn', 'unique_name', 'name', 'nickname']);
 
-/** Microsoft Entra ID issuers, including the national clouds. */
-function isEntraIssuer(issuer: string): boolean {
+/**
+ * The tenant of a Microsoft Entra ID issuer, or null when the issuer is not
+ * Entra. Entra writes one tenant's issuer in several forms: the v2 form
+ * (login.microsoftonline.com/<tenant>/v2.0), the v1 form that access tokens
+ * carry by default (sts.windows.net/<tenant>/), the national clouds and
+ * External ID (<name>.ciamlogin.com/<tenant>/v2.0). The tenant is the first
+ * path segment in all of them.
+ */
+function entraTenant(issuer: string): string | null {
   try {
-    const host = new URL(issuer).hostname;
-    return /(^|\.)microsoftonline\.(com|us|cn)$/.test(host) || host === 'sts.windows.net';
+    const url = new URL(issuer);
+    const host = url.hostname.toLowerCase();
+    const entra = /(^|\.)microsoftonline\.(com|us|cn)$/.test(host)
+      || host === 'sts.windows.net'
+      || /(^|\.)chinacloudapi\.cn$/.test(host)
+      || /(^|\.)ciamlogin\.com$/.test(host);
+    if (!entra) return null;
+    return (url.pathname.split('/').filter(Boolean)[0] ?? '').toLowerCase();
   } catch {
-    return false;
+    return null;
   }
 }
 
-const sameIssuer = (a: string, b: string): boolean => a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+const isEntraIssuer = (issuer: string): boolean => entraTenant(issuer) !== null;
+
+/**
+ * Do two issuers name the same sign-in service? The same address does, with
+ * or without a trailing slash. So do two Entra issuers for one tenant, however
+ * each is written: comparing the strings alone would miss a tool door on the
+ * v1 form and a page on the v2 form, which are the same people.
+ */
+function sameSignInService(a: string, b: string): boolean {
+  if (a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase()) return true;
+  const ta = entraTenant(a);
+  const tb = entraTenant(b);
+  return ta !== null && ta !== '' && ta === tb;
+}
 
 /** A warning when the claim that identifies callers is one that can change. */
 function subjectClaimWarning(where: string, issuer: string, claim: string): string | null {
@@ -349,13 +375,13 @@ export function loadConfig(configPath: string): ResolvedConfig {
       // same id. If they are not, one person is two callers, and the
       // no-self-approval rule cannot see that they approved their own change.
       if (validated.auth.mode === 'oauth-external') {
-        for (const p of validated.auth.providers) {
-          if (!sameIssuer(p.issuer, signIn.issuer)) continue;
+        const samePeople = validated.auth.providers.filter((p) => sameSignInService(p.issuer, signIn.issuer));
+        for (const p of samePeople) {
           if (p.subject_claim !== signIn.subject_claim) {
             throw new ValidationError(
-              `review.sign_in.subject_claim is "${signIn.subject_claim}" but the auth provider for the same ` +
-              `issuer uses "${p.subject_claim}". Both must name the same claim, or one person is known by two ` +
-              `ids and could approve their own change.`,
+              `review.sign_in.subject_claim is "${signIn.subject_claim}" but the auth provider "${p.issuer}", ` +
+              `which is the same sign-in service, uses "${p.subject_claim}". Both must name the same claim, or ` +
+              `one person is known by two ids and could approve their own change.`,
             );
           }
           // Entra's "sub" is different for each app, so the page and an AI
@@ -368,6 +394,21 @@ export function loadConfig(configPath: string): ResolvedConfig {
             );
           }
         }
+        if (samePeople.length === 0) {
+          // Nothing here can tell whether the two services describe the same
+          // people. Say so loudly rather than load in silence.
+          console.warn(
+            `en-quire config: review.sign_in uses "${signIn.issuer}", and no auth provider uses the same sign-in ` +
+            `service. A person on the review page and the same person's agent will be known by different ids, ` +
+            `so the rule against approving your own change cannot connect them. Use one sign-in service for both.`,
+          );
+        }
+      } else {
+        console.warn(
+          `en-quire config: review.sign_in is set while agents use fixed keys (auth.mode: bearer). A person on ` +
+          `the review page and the key their agent holds are different ids, so the rule against approving your ` +
+          `own change cannot connect them. For real use, set auth.mode: oauth-external with the same sign-in service.`,
+        );
       }
     }
     if (validated.review.session_max_minutes < validated.review.session_minutes) {
