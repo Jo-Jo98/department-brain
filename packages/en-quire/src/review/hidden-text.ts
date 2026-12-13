@@ -127,6 +127,72 @@ const AI_DIRECTED: RegExp[] = [
 ];
 
 /**
+ * Limits on what the pattern checks read. The text of a change is written by
+ * whoever proposed it, so every check here must take time in proportion to
+ * the length of the text and no more: a crafted change must not be able to
+ * stall the server for the reviewer who opens it. Text past these limits is
+ * not checked for patterns, and the change is flagged so the reviewer knows.
+ */
+const MAX_SCAN_CHARS = 400_000;
+const MAX_LINE_CHARS = 2_000;
+
+/** Every `<!-- ... -->`, including one that is never closed. One pass, no backtracking. */
+function htmlComments(body: string): string[] {
+  const out: string[] = [];
+  let from = 0;
+  for (;;) {
+    const start = body.indexOf('<!--', from);
+    if (start < 0) break;
+    const close = body.indexOf('-->', start + 4);
+    const end = close < 0 ? body.length : close + 3;
+    out.push(body.slice(start, end));
+    from = end;
+  }
+  return out;
+}
+
+// An element, a closing tag, a declaration such as <!DOCTYPE x> or
+// <![CDATA[x]]>, or a processing instruction such as <?x?>. Sticky: it is
+// tried at one position only, the `<` it is pointed at, and never searches.
+const TAG_AT = /<(?:\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>\n]*)?\/?|![A-Za-z[][^>\n]*|\?[^>\n]*)>/y;
+
+/**
+ * Every HTML tag on one line. Walks the line once. At each `<` the pattern is
+ * tried at that position only. It either matches a whole tag, and the walk
+ * jumps past it, or it fails within the tag's name. When no `>` is left on
+ * the line the walk stops, because nothing later can be a tag either. So a
+ * line costs no more than its length, however many `<` it holds.
+ */
+function htmlTagsIn(line: string): string[] {
+  const out: string[] = [];
+  let from = 0;
+  let close = -1;
+  while (from < line.length) {
+    const open = line.indexOf('<', from);
+    if (open < 0) break;
+    if (close <= open) close = line.indexOf('>', open + 1);
+    if (close < 0) break;
+    TAG_AT.lastIndex = open;
+    const match = line.startsWith('<!--', open) ? null : TAG_AT.exec(line);
+    if (match) {
+      out.push(match[0]);
+      from = open + match[0].length;
+    } else {
+      from = open + 1;
+    }
+  }
+  return out;
+}
+
+// A markdown link definition that points nowhere: `[//]: # (text)`,
+// `[//]: #text`, `[comment]: <> (text)`. It displays as nothing.
+const COMMENT_DEFINITION = /^[ \t]{0,3}\[[^\]\n]{0,200}\]:[ \t]*(?:#\S{0,200}|<>)(?:[ \t].*)?$/;
+// A link definition that carries a title: `[x]: /a "text"`.
+const TITLED_DEFINITION = /^[ \t]{0,3}\[[^\]\n]{1,200}\]:[ \t]*\S{1,500}[ \t]+(?:"[^"\n]{1,300}"|'[^'\n]{1,300}'|\([^)\n]{1,300}\))[ \t]*$/;
+// A link definition that points at another website, for images used by reference.
+const REMOTE_DEFINITION = /^[ \t]{0,3}\[([^\]\n]{1,200})\]:[ \t]*<?((?:https?:)?\/\/[^\s>]{1,500})/;
+
+/**
  * Scan the text a change adds. `text` is the added lines of one file joined
  * with newlines.
  */
@@ -137,6 +203,26 @@ export function scanAddedText(text: string): Finding[] {
     const cp = ch.codePointAt(0)!;
     const kind = hiddenKind(cp);
     if (kind) counts[kind].push(`${codePointLabel(cp)}${NAMES[cp] ? ` ${NAMES[cp]}` : ''}`);
+  }
+
+  // What the pattern checks below read: at most MAX_SCAN_CHARS characters,
+  // and at most MAX_LINE_CHARS of any one line.
+  const allLines = (text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text).split('\n');
+  const longLines = allLines.filter((l) => l.length > MAX_LINE_CHARS).length;
+  const lines = allLines.map((l) => (l.length > MAX_LINE_CHARS ? l.slice(0, MAX_LINE_CHARS) : l));
+  const body = lines.join('\n');
+  if (text.length > MAX_SCAN_CHARS || longLines > 0) {
+    findings.push({
+      id: 'not-fully-checked',
+      severity: 'warn',
+      title: 'Too long to check in full',
+      detail: 'Part of this change is too long to check for hidden text. Read it with extra care.',
+      count: longLines + (text.length > MAX_SCAN_CHARS ? 1 : 0),
+      examples: [
+        ...(text.length > MAX_SCAN_CHARS ? [`Only the first ${MAX_SCAN_CHARS} characters were checked.`] : []),
+        ...(longLines > 0 ? [`${longLines} very long line${longLines === 1 ? '' : 's'}: only the first ${MAX_LINE_CHARS} characters of each were checked.`] : []),
+      ],
+    });
   }
 
   if (counts.tag.length > 0) {
@@ -181,12 +267,7 @@ export function scanAddedText(text: string): Finding[] {
     });
   }
 
-  const comments = [
-    ...(text.match(/<!--[\s\S]*?(?:-->|$)/g) ?? []),
-    // The markdown comment trick: a link definition that points nowhere, such
-    // as `[//]: # (text)` or `[comment]: <> (text)`. It displays as nothing.
-    ...(text.match(/^[ \t]{0,3}\[[^\]\n]*\]:[ \t]*(?:#|<>)(?:[ \t]+.*)?$/gm) ?? []),
-  ];
+  const comments = [...htmlComments(body), ...lines.filter((l) => COMMENT_DEFINITION.test(l))];
   if (comments.length > 0) {
     findings.push({
       id: 'html-comment',
@@ -198,7 +279,7 @@ export function scanAddedText(text: string): Finding[] {
     });
   }
 
-  const tags = text.match(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>\n]*)?\/?>/g) ?? [];
+  const tags = lines.flatMap(htmlTagsIn);
   if (tags.length > 0) {
     const styled = tags.some((t) => /\b(style|hidden|display|opacity|font-size|color)\b/i.test(t));
     // Always a warning. Which HTML hides text depends on what displays the
@@ -216,11 +297,44 @@ export function scanAddedText(text: string): Finding[] {
     });
   }
 
-  const images = [
-    ...[...text.matchAll(/!\[[^\]]*\]\(\s*<?(https?:\/\/[^)\s>]+)/g)].map((m) => m[1]),
-    // The same thing written as HTML, including an address with no scheme.
-    ...[...text.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']?\s*((?:https?:)?\/\/[^"'\s>]+)/gi)].map((m) => m[1]),
+  // Text that shows only when the pointer rests on a link or an image.
+  const hover = [
+    ...lines.filter((l) => TITLED_DEFINITION.test(l) && !COMMENT_DEFINITION.test(l)),
+    ...lines.flatMap((l) => l.match(/\]\(\s{0,20}<?[^)\s>]{0,500}>?\s{1,20}(?:"[^"\n]{1,300}"|'[^'\n]{1,300}')\s{0,20}\)/g) ?? []),
   ];
+  if (hover.length > 0) {
+    findings.push({
+      id: 'hover-text',
+      severity: 'warn',
+      title: 'Text that shows only when the pointer rests on a link',
+      detail: 'A link or an image can carry a title that a reader sees only by pointing at it. An AI tool reads it as text.',
+      count: hover.length,
+      examples: distinct(hover.map((h) => clip(h))),
+    });
+  }
+
+  // Images loaded from another website: written inline, as an HTML img tag
+  // (with or without a scheme), or by reference to a link definition.
+  const remoteDefinitions = new Map<string, string>();
+  for (const l of lines) {
+    const m = REMOTE_DEFINITION.exec(l);
+    if (m) remoteDefinitions.set(m[1].trim().toLowerCase(), m[2]);
+  }
+  const images: string[] = [];
+  for (const l of lines) {
+    for (const m of l.matchAll(/!\[[^\]\n]{0,200}\]\(\s{0,20}<?((?:https?:)?\/\/[^)\s>]{1,500})/g)) images.push(m[1]);
+    if (remoteDefinitions.size > 0) {
+      for (const m of l.matchAll(/!\[([^\]\n]{0,200})\](?:\[([^\]\n]{0,200})\])?/g)) {
+        const target = remoteDefinitions.get((m[2] || m[1]).trim().toLowerCase());
+        if (target) images.push(target);
+      }
+    }
+  }
+  for (const tag of tags) {
+    if (!/^<img\b/i.test(tag)) continue;
+    const m = /\bsrc\s{0,20}=[\s"']{0,20}((?:https?:)?\/\/[^"'\s>]{1,500})/i.exec(tag);
+    if (m) images.push(m[1]);
+  }
   if (images.length > 0) {
     findings.push({
       id: 'remote-image',
@@ -233,7 +347,7 @@ export function scanAddedText(text: string): Finding[] {
   }
 
   const hosts: string[] = [];
-  for (const m of text.matchAll(/https?:\/\/[^\s)<>\]"']+/g)) {
+  for (const m of body.matchAll(/https?:\/\/[^\s)<>\]"']+/g)) {
     try { hosts.push(new URL(m[0]).host); } catch { hosts.push(clip(m[0], 60)); }
   }
   if (hosts.length > 0) {
@@ -248,7 +362,7 @@ export function scanAddedText(text: string): Finding[] {
   }
 
   const directed: string[] = [];
-  for (const line of text.split('\n')) {
+  for (const line of lines) {
     if (AI_DIRECTED.some((re) => re.test(line))) directed.push(clip(line));
   }
   if (directed.length > 0) {
