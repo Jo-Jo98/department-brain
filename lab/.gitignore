@@ -1,0 +1,16 @@
+# Working files the lab writes beside its scripts. None of them belongs in git.
+# Your tenant and application IDs, and the client secret:
+entra-ids.env
+entra-client-secret
+# The settings files written from the templates in settings/:
+/en-quire*.config.yaml
+# The sample brain (its own git repository), the database, logs and results:
+/brain/
+/enquire.db*
+/logs/
+/evidence/
+/server.pid
+/.chrome-profile-*/
+
+# The templates are tracked, though the repository ignores settings files by that name elsewhere.
+!/settings/*.yaml

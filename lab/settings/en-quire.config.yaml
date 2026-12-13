@@ -1,0 +1,85 @@
+# Lab config for leak tests. Loopback only. The keys below are fixed test
+# values for this local lab and protect nothing real.
+
+document_roots:
+  brain:
+    path: <lab>/brain
+    description: "Sample sales department brain"
+    git:
+      enabled: true
+      auto_commit: true
+      remote: null
+
+database: <lab>/enquire.db
+
+require_read_before_write: true
+
+transport: streamable-http
+port: 3199
+listen_host: "127.0.0.1"
+
+search:
+  sync_on_start: blocking
+  refresh_on_search: true
+  rescan_interval_ms: 0
+  semantic:
+    enabled: false
+
+citation:
+  enabled: false
+
+logging:
+  level: debug
+  dir: <lab>/logs
+
+auth:
+  mode: bearer
+
+# Decisions are made by a person on the review page, never by an agent.
+approval:
+  allow_self_approval: false
+  agents_can_approve: false
+
+review:
+  enabled: true
+  test_login: true
+
+callers:
+  # A sales rep: playbooks only, can propose changes but not approve them.
+  rep:
+    key: "sk-lab-rep-0000000000000000000000000000000001"
+    scopes:
+      - path: "brain/START-HERE.md"
+        permissions: [read, search]
+      - path: "brain/sales/playbooks/**"
+        permissions: [read, search, propose]
+
+  # The sales manager: all of sales, can propose and approve.
+  manager:
+    key: "sk-lab-manager-0000000000000000000000000000002"
+    scopes:
+      - path: "brain/START-HERE.md"
+        permissions: [read, search]
+      - path: "brain/sales/**"
+        permissions: [read, search, propose, approve]
+
+  # HR: the hr folder only, direct write.
+  hr:
+    key: "sk-lab-hr-00000000000000000000000000000000003"
+    scopes:
+      - path: "brain/hr/**"
+        permissions: [read, search, write, propose]
+
+  # An owner with rights over everything (the only shape upstream's approval works for).
+  owner:
+    key: "sk-lab-owner-000000000000000000000000000000005"
+    scopes:
+      - path: "**"
+        permissions: [read, search, propose, approve]
+
+  # A signed-in person with no access to anything that exists.
+  outsider:
+    key: "sk-lab-outsider-000000000000000000000000000004"
+    scopes:
+      - path: "brain/nothing-here/**"
+        permissions: [read, search]

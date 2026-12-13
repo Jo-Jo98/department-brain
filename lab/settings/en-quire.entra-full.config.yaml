@@ -1,0 +1,90 @@
+# Lab config, full Entra mode: people AND AI tools sign in through Entra.
+# Lab config for leak tests. Loopback only. The keys below are fixed test
+# values for this local lab and protect nothing real.
+
+document_roots:
+  brain:
+    path: <lab>/brain
+    description: "Sample sales department brain"
+    git:
+      enabled: true
+      auto_commit: true
+      remote: null
+
+database: <lab>/enquire.db
+
+require_read_before_write: true
+
+transport: streamable-http
+port: 3199
+listen_host: "127.0.0.1"
+
+search:
+  sync_on_start: blocking
+  refresh_on_search: true
+  rescan_interval_ms: 0
+  semantic:
+    enabled: false
+
+citation:
+  enabled: false
+
+logging:
+  level: debug
+  dir: <lab>/logs
+
+# AI tools sign in through Entra too. The fixed lab keys are not accepted in this mode.
+auth:
+  mode: oauth-external
+  resource: "http://localhost:3199/mcp"
+  providers:
+    - issuer: "https://login.microsoftonline.com/aaaabbbb-0000-cccc-1111-dddd2222eeee/v2.0"
+      jwks_uri: "https://login.microsoftonline.com/aaaabbbb-0000-cccc-1111-dddd2222eeee/discovery/v2.0/keys"
+      audience: "00001111-aaaa-2222-bbbb-3333cccc4444"
+      scopes: ["api://00001111-aaaa-2222-bbbb-3333cccc4444/brain.access"]
+      # Who the person is: the object id, which never changes. The username is shown beside it.
+      subject_claim: oid
+      display_claim: preferred_username
+      # The permission a token must carry, and the AI tools it may have been issued to.
+      required_scopes: ["brain.access"]
+      allowed_clients: ["11112222-bbbb-3333-cccc-4444dddd5555"]
+      roles_claim: roles
+
+# Decisions are made by a person on the review page, never by an agent.
+approval:
+  allow_self_approval: false
+  agents_can_approve: false
+
+review:
+  enabled: true
+  test_login: false
+  sign_in:
+    issuer: "https://login.microsoftonline.com/aaaabbbb-0000-cccc-1111-dddd2222eeee/v2.0"
+    client_id: "00001111-aaaa-2222-bbbb-3333cccc4444"
+    client_secret_env: "DEPT_BRAIN_ENTRA_SECRET"
+    redirect_uri: "http://localhost:3199/review/callback"
+    roles_claim: roles
+    # The same claim the AI tools' provider uses, so one person has one id at both doors.
+    subject_claim: oid
+    display_claim: preferred_username
+
+# What each Entra app role may do. The role VALUES here match the app roles
+# created in the app registration.
+rbac:
+  roles:
+    sales-manager:
+      - { path: "brain/START-HERE.md", permissions: [read, search] }
+      - { path: "brain/sales/**", permissions: [read, search, propose, approve] }
+    sales-rep:
+      - { path: "brain/START-HERE.md", permissions: [read, search] }
+      - { path: "brain/sales/playbooks/**", permissions: [read, search, propose] }
+    hr:
+      - { path: "brain/hr/**", permissions: [read, search, propose, approve] }
+  bindings:
+    - { idp_role: "sales-manager", roles: [sales-manager] }
+    - { idp_role: "sales-rep", roles: [sales-rep] }
+    - { idp_role: "hr", roles: [hr] }
+  default_role: null
+
+# No key-based callers in this mode: every identity comes from Entra.
+callers: {}
