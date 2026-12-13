@@ -14,9 +14,13 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
 import type Database from 'better-sqlite3';
 import {
   checkPermission,
+  listDocumentFiles,
+  readDocument,
   parseProposalBranch,
   parseCommitMessage,
   handleProposalApprove,
@@ -35,8 +39,9 @@ import type {
 import { parseUnifiedDiff, touchedPaths, type DiffFile } from './unified-diff.js';
 import { scanAddedText, hasWarnings, type Finding } from './hidden-text.js';
 import {
-  CSS, MAX_ROWS, loginPage, signedInPage, queuePage, changePage, messagePage,
+  CSS, MAX_ROWS, MAX_DOC_LINES, loginPage, signedInPage, queuePage, changePage, messagePage, browsePage, documentPage,
   type Chrome, type ChangeView, type Decision, type Flash, type QueueItem, type SignInMode,
+  type BrowseFolder, type BrowseDocument,
 } from './pages.js';
 import { WorkAccountSignIn, type SignInFailure } from './sign-in.js';
 
@@ -282,6 +287,88 @@ export function createReviewHandler(options: ReviewOptions) {
 
   const chromeFor = (s: Session, flash?: Flash): Chrome => ({ who: s.caller.id, csrf: s.csrf, flash });
 
+  /**
+   * Every document the person may read, as root-prefixed paths. Browsing is
+   * built only from this list, so a folder or document they may not read
+   * looks exactly like one that does not exist.
+   */
+  function readablePaths(caller: CallerIdentity): Array<{ path: string; rootPath: string; relative: string }> {
+    const out: Array<{ path: string; rootPath: string; relative: string }> = [];
+    for (const [rootName, rootCtx] of Object.entries(roots)) {
+      let files: string[] = [];
+      try { files = listDocumentFiles(rootCtx.root.path); } catch { files = []; }
+      for (const relative of files) {
+        const path = `${rootName}/${relative}`;
+        if (checkPermission(caller, 'read', path).allowed) out.push({ path, rootPath: rootCtx.root.path, relative });
+      }
+    }
+    return out;
+  }
+
+  /** A folder path from the address bar: plain segments only, or null. */
+  function cleanPath(raw: string | null): string | null {
+    const path = (raw ?? '').replace(/^\/+|\/+$/g, '');
+    if (path === '') return '';
+    const parts = path.split('/');
+    if (parts.some((p) => p === '' || p === '.' || p === '..' || /[\\\0]/.test(p))) return null;
+    return path;
+  }
+
+  function showBrowse(res: ServerResponse, s: Session, rawPath: string | null): void {
+    const path = cleanPath(rawPath);
+    const all = readablePaths(s.caller);
+    const prefix = path ? `${path}/` : '';
+    const inside = path === null ? [] : all.filter((f) => f.path.startsWith(prefix));
+    if (path === null || (path !== '' && inside.length === 0)) {
+      send(res, 404, messagePage(chromeFor(s), 'Folder not found', 'There is no folder here that you can see.'));
+      return;
+    }
+    const folders = new Map<string, number>();
+    const documents: BrowseDocument[] = [];
+    for (const f of inside) {
+      const rest = f.path.slice(prefix.length);
+      const slash = rest.indexOf('/');
+      if (slash >= 0) {
+        const name = rest.slice(0, slash);
+        folders.set(name, (folders.get(name) ?? 0) + 1);
+      } else {
+        let modified = '';
+        try { modified = statSync(join(f.rootPath, f.relative)).mtime.toISOString(); } catch { /* shown without a date */ }
+        documents.push({ name: rest, path: f.path, modified });
+      }
+    }
+    const folderList: BrowseFolder[] = [...folders.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, count]) => ({
+      name,
+      path: `${prefix}${name}`,
+      documents: count,
+      // "Owned" means any new document placed directly in the folder would be theirs to approve.
+      owned: canApprove(s.caller, `${prefix}${name}/new-document.md`),
+    }));
+    log.info('review:browsed', { caller: s.caller.id, path: path || '(all folders)' });
+    send(res, 200, browsePage(chromeFor(s), path, folderList, documents));
+  }
+
+  function showDocument(res: ServerResponse, s: Session, rawPath: string | null): void {
+    const path = cleanPath(rawPath);
+    const found = path ? readablePaths(s.caller).find((f) => f.path === path) : undefined;
+    if (!found) {
+      send(res, 404, messagePage(chromeFor(s), 'Document not found', 'There is no document here that you can see.'));
+      return;
+    }
+    const { content } = readDocument(found.rootPath, found.relative);
+    const lines = content.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    let modified = '';
+    try { modified = statSync(join(found.rootPath, found.relative)).mtime.toISOString(); } catch { /* shown without a date */ }
+    log.info('review:read', { caller: s.caller.id, file: found.path });
+    send(res, 200, documentPage(chromeFor(s), {
+      path: found.path,
+      lines: lines.slice(0, MAX_DOC_LINES),
+      modified,
+      findings: scanAddedText(content),
+      truncated: lines.length > MAX_DOC_LINES,
+    }));
+  }
+
   async function showQueue(res: ServerResponse, s: Session, flash?: Flash): Promise<void> {
     const all = await loadProposals();
     const mine = all.filter((p) => sameId(s.caller.id, p.proposer));
@@ -391,6 +478,16 @@ export function createReviewHandler(options: ReviewOptions) {
 
       if (method === 'GET' && path === '/review') {
         await showQueue(res, session, FLASHES[url.searchParams.get('done') ?? '']);
+        return;
+      }
+
+      if (method === 'GET' && path === '/review/browse') {
+        showBrowse(res, session, url.searchParams.get('path'));
+        return;
+      }
+
+      if (method === 'GET' && path === '/review/doc') {
+        showDocument(res, session, url.searchParams.get('path'));
         return;
       }
 

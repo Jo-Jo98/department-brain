@@ -42,6 +42,8 @@ export interface Chrome {
   who?: string;
   csrf?: string;
   flash?: Flash;
+  /** Which top-level section is showing, for the header links. */
+  section?: 'changes' | 'browse';
 }
 
 export const CSS = `
@@ -69,6 +71,18 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
   padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 header .brand { font-weight: 600; }
+header nav { display: flex; gap: 16px; flex: 1; margin-left: 12px; }
+header nav a { text-decoration: none; color: var(--muted); padding: 4px 0; border-bottom: 2px solid transparent; }
+header nav a.on { color: var(--ink); border-bottom-color: var(--accent); }
+.crumbs { margin: 0 0 12px; overflow-wrap: anywhere; }
+.crumbs span { color: var(--muted); padding: 0 4px; }
+ul.tree { list-style: none; margin: 0; padding: 0; }
+ul.tree li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+  padding: 10px 4px; border-bottom: 1px solid var(--line); }
+ul.tree li:last-child { border-bottom: 0; }
+ul.tree a { overflow-wrap: anywhere; }
+ul.tree .kind { display: inline-block; width: 1.6em; color: var(--muted); }
+table.doc td.l { width: auto; }
 header form { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 header .who { color: var(--muted); font-size: 14px; }
 main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 64px; }
@@ -101,7 +115,8 @@ dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; overflow-wrap: anywhere; }
 .filehead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 24px 0 8px; }
 .filehead .path { font-weight: 600; overflow-wrap: anywhere; }
-.badge { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.badge { display: inline-block; white-space: nowrap; font-size: 12px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted); }
 .scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 table.diff { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 640px;
   font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -119,6 +134,7 @@ mark.hid { background: var(--hid); color: var(--hid-ink); border-radius: 3px; pa
 @media (max-width: 720px) {
   .actions { grid-template-columns: 1fr; }
   .item { flex-direction: column; align-items: flex-start; }
+  ul.tree li { flex-direction: column; gap: 2px; }
   /* Narrow screens: one column. Removed lines sit directly above the lines
      that replace them, so the new text is never off-screen. The − and +
      marks carry the meaning without relying on colour. */
@@ -159,7 +175,10 @@ function layout(title: string, chrome: Chrome, body: string, head = ''): string 
 <link rel="stylesheet" href="/review/style.css">
 ${head}</head>
 <body>
-<header><span class="brand">Department Brain review</span>${right}</header>
+<header><span class="brand">Department Brain</span>${chrome.who
+    ? `<nav><a href="/review"${chrome.section === 'changes' ? ' class="on"' : ''}>Changes</a>` +
+      `<a href="/review/browse"${chrome.section === 'browse' ? ' class="on"' : ''}>Browse</a></nav>`
+    : ''}${right}</header>
 <main>
 ${flash}${body}
 </main>
@@ -238,7 +257,7 @@ export function queuePage(chrome: Chrome, waiting: QueueItem[], mine: QueueItem[
   ${d.note ? `<div class="meta">${d.decision === 'rejected' ? 'Reason' : 'Note'}: ${esc(d.note)}</div>` : ''}
 </div>`).join('\n')}`
     : '';
-  return layout('Changes waiting for you', chrome, `
+  return layout('Changes waiting for you', { ...chrome, section: 'changes' }, `
 <h1>Changes waiting for you</h1>
 ${waitingHtml}
 ${mineHtml}
@@ -302,12 +321,7 @@ export function changePage(chrome: Chrome, v: ChangeView): string {
   ${i.note ? `<dt>Their note</dt><dd>${esc(i.note)}</dd>` : ''}
 </dl></div>`;
 
-  const warnings = v.findings.length > 0
-    ? `<div class="warnbox"><h2>Check before you approve</h2><ul>
-${v.findings.map((f) => `<li><strong>${esc(f.title)}</strong> (${f.count})<br>${esc(f.detail)}` +
-      `${f.examples.length > 0 ? `<br>${f.examples.map((e) => `<code>${esc(e)}</code>`).join('<br>')}` : ''}</li>`).join('\n')}
-</ul></div>`
-    : '<p class="muted">No hidden text found in this change.</p>';
+  const warnings = warningsHtml(v.findings, 'Check before you approve', 'No hidden text found in this change.');
 
   const blockers = v.blockers.length > 0
     ? `<div class="flash err"><strong>You cannot approve this change.</strong><br>${v.blockers.map(esc).join('<br>')}</div>`
@@ -345,7 +359,7 @@ ${v.findings.map((f) => `<li><strong>${esc(f.title)}</strong> (${f.count})<br>${
 </form>`
     : '';
 
-  return layout(`Change to ${i.file}`, chrome, `
+  return layout(`Change to ${i.file}`, { ...chrome, section: 'changes' }, `
 <p><a href="/review">← All changes</a></p>
 <h1>Change to ${esc(i.file)}</h1>
 ${facts}
@@ -357,6 +371,89 @@ ${filesHtml}
 ${approve}
 ${reject}
 </div>`);
+}
+
+function warningsHtml(findings: Finding[], heading: string, none: string): string {
+  if (findings.length === 0) return `<p class="muted">${esc(none)}</p>`;
+  return `<div class="warnbox"><h2>${esc(heading)}</h2><ul>
+${findings.map((f) => `<li><strong>${esc(f.title)}</strong> (${f.count})<br>${esc(f.detail)}` +
+    `${f.examples.length > 0 ? `<br>${f.examples.map((e) => `<code>${esc(e)}</code>`).join('<br>')}` : ''}</li>`).join('\n')}
+</ul></div>`;
+}
+
+const browseHref = (path: string): string => (path ? `/review/browse?path=${encodeURIComponent(path)}` : '/review/browse');
+const docHref = (path: string): string => `/review/doc?path=${encodeURIComponent(path)}`;
+
+/** "All folders / brain / sales", each part a link except the last. */
+function crumbsHtml(path: string, lastIsLink: boolean): string {
+  const parts = path ? path.split('/') : [];
+  const out = [parts.length === 0 && !lastIsLink ? 'All folders' : `<a href="/review/browse">All folders</a>`];
+  parts.forEach((part, i) => {
+    const upTo = parts.slice(0, i + 1).join('/');
+    const isLast = i === parts.length - 1;
+    out.push(isLast && !lastIsLink ? esc(part) : `<a href="${browseHref(upTo)}">${esc(part)}</a>`);
+  });
+  return `<p class="crumbs">${out.join('<span>/</span>')}</p>`;
+}
+
+export interface BrowseFolder {
+  name: string;
+  path: string;
+  documents: number;
+  /** True when the signed-in person approves changes in this folder. */
+  owned: boolean;
+}
+
+export interface BrowseDocument {
+  name: string;
+  path: string;
+  modified: string;
+}
+
+export function browsePage(chrome: Chrome, path: string, folders: BrowseFolder[], documents: BrowseDocument[]): string {
+  const folderRows = folders.map((f) => `<li><span><span class="kind" aria-hidden="true">▸</span>` +
+    `<a href="${browseHref(f.path)}">${esc(f.name)}</a>${f.owned ? ' <span class="badge">You approve changes here</span>' : ''}</span>` +
+    `<span class="muted">${f.documents} ${f.documents === 1 ? 'document' : 'documents'}</span></li>`).join('\n');
+  const docRows = documents.map((d) => `<li><span><span class="kind" aria-hidden="true">·</span>` +
+    `<a href="${docHref(d.path)}">${esc(d.name)}</a></span><span class="muted">changed ${esc(when(d.modified))}</span></li>`).join('\n');
+  const empty = folders.length === 0 && documents.length === 0
+    ? '<p class="muted">There is nothing here that you can see.</p>'
+    : '';
+  return layout(path ? `Folder ${path}` : 'All folders', { ...chrome, section: 'browse' }, `
+${crumbsHtml(path, false)}
+<h1>${path ? esc(path.split('/').pop()) : 'All folders'}</h1>
+${empty}
+${folders.length + documents.length > 0 ? `<div class="card"><ul class="tree">
+${folderRows}
+${docRows}
+</ul></div>` : ''}
+<p class="muted">You see only the folders you have been given. To change a document, ask your AI tool: the change then comes here for approval.</p>`);
+}
+
+export interface DocumentView {
+  path: string;
+  lines: string[];
+  modified: string;
+  findings: Finding[];
+  truncated: boolean;
+}
+
+export const MAX_DOC_LINES = 5000;
+
+export function documentPage(chrome: Chrome, v: DocumentView): string {
+  const folder = v.path.split('/').slice(0, -1).join('/');
+  const rows = v.lines.map((line, i) => `<tr><td class="no">${i + 1}</td><td class="l">${lineHtml(line)}</td></tr>`).join('\n');
+  return layout(v.path, { ...chrome, section: 'browse' }, `
+${crumbsHtml(folder, true)}
+<h1>${esc(v.path.split('/').pop())}</h1>
+<p class="muted">${esc(v.path)} · changed ${esc(when(v.modified))} · shown exactly as written, including any formatting marks</p>
+${warningsHtml(v.findings, 'This document contains text a reader may not see', 'No hidden text found in this document.')}
+${v.truncated ? `<div class="flash err">This document is long. Only the first ${MAX_DOC_LINES} lines are shown.</div>` : ''}
+<div class="scroll"><table class="diff doc">
+<colgroup><col class="no"><col></colgroup>
+<tbody>
+${rows}
+</tbody></table></div>`);
 }
 
 export function messagePage(chrome: Chrome, title: string, text: string): string {
