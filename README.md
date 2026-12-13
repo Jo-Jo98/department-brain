@@ -1,3 +1,18 @@
+> [!WARNING]
+> **Department Brain is a work in progress and is not ready for use.**
+>
+> This repository is a fork of [en-quire](https://github.com/nullproof-studio/en-quire) by Nullproof Studio. The aim is a governed knowledge folder that a whole department can share with its AI tools, including teams that do not use git.
+>
+> Planned additions, none of which are built yet:
+>
+> - A web page where a named owner approves or rejects each proposed change, outside the AI tool.
+> - A rule that nobody approves their own proposal.
+> - A check that flags hidden text in proposed changes.
+> - Read logs that name the caller.
+> - An owner and a review-by date for each document.
+>
+> Today the code here matches en-quire's main branch as of 11 December 2026, with this notice added. If you need a working tool now, use en-quire. The rest of this page is the en-quire README, unchanged.
+
 # en-quire
 
 **Structured document management for agent systems, with governance.**
