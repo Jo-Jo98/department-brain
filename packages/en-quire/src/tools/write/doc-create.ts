@@ -58,7 +58,7 @@ export async function handleDocCreate(
 
   try {
     if (mode === 'propose' && git?.available) {
-      branch = buildProposalBranch(ctx.caller.id, args.file);
+      branch = buildProposalBranch(ctx.caller.id, resolved.relativePath);
       await git.createBranch(branch);
     }
 

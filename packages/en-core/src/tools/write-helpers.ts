@@ -89,7 +89,7 @@ export async function executeWrite(
   try {
     // Create proposal branch if needed
     if (mode === 'propose' && git?.available) {
-      branch = buildProposalBranch(ctx.caller.id, params.file);
+      branch = buildProposalBranch(ctx.caller.id, resolved.relativePath);
       await git.createBranch(branch);
       logger.debug('write:branch-created', { file: params.file, branch });
     }
