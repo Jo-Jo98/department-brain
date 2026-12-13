@@ -7,6 +7,7 @@ import type Database from 'better-sqlite3';
 import {
   createAuthBackend,
   getLogger,
+  rememberCallerName,
 } from '@nullproof-studio/en-core';
 import type {
   ResolvedConfig,
@@ -49,6 +50,8 @@ export interface McpHttpServerHandle {
     server: McpServer;
     transport: StreamableHTTPServerTransport;
     callerId: string;
+    /** The caller object the session's tools read. Its rights are refreshed on every request. */
+    caller: CallerIdentity;
   }>;
 }
 
@@ -62,6 +65,7 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
     server: McpServer;
     transport: StreamableHTTPServerTransport;
     callerId: string;
+    caller: CallerIdentity;
   }>();
 
   // Pluggable authentication: static bearer keys (default) or OAuth 2.1
@@ -119,7 +123,18 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
 
     const auth = await authBackend.authenticate(req.headers.authorization);
     if (!auth.ok) {
-      log.debug('auth:rejected', { reason: auth.reason, status: auth.status, path: url.pathname });
+      // A refusal names the caller whenever the token was genuine, so it can
+      // be traced to a person. Every client starts with a request that has no
+      // token, so that one stays at debug. A known caller who is refused is
+      // worth a warning.
+      const meta = {
+        reason: auth.reason, status: auth.status, path: url.pathname,
+        ...(auth.subject ? { caller: auth.subject } : {}),
+        ...(auth.name ? { caller_name: auth.name } : {}),
+      };
+      if (auth.reason === 'missing') log.debug('auth:rejected', meta);
+      else if (auth.status === 403) log.warn('auth:rejected', meta);
+      else log.info('auth:rejected', meta);
       denyAuth(res, auth.status, auth.reason);
       return;
     }
@@ -158,6 +173,15 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
         denyAuth(res, 401, 'session_caller_mismatch');
         return;
       }
+      // What the caller may do comes from the credential presented NOW, not
+      // from the one the session opened with. A token is renewed many times
+      // in the life of a session, and the person's role may have changed in
+      // between. The session's tools read this same object on every call.
+      session.caller.scopes = auth.caller.scopes;
+      if (session.caller.name !== auth.caller.name) {
+        session.caller.name = auth.caller.name;
+        rememberCallerName(db, auth.caller);
+      }
       await session.transport.handleRequest(req, res);
       return;
     }
@@ -172,7 +196,10 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
       sessionIdGenerator: () => randomUUID(),
     });
 
-    const server = createMcpServer({ config, db, roots, caller: auth.caller, embeddings });
+    // The session keeps its own copy of the caller. Later requests refresh its
+    // rights from the credential they present (see above).
+    const sessionCaller: CallerIdentity = { ...auth.caller };
+    const server = createMcpServer({ config, db, roots, caller: sessionCaller, embeddings });
     await server.connect(transport);
 
     transport.onclose = () => {
@@ -186,9 +213,14 @@ export function createMcpHttpServer(options: CreateHttpServerOptions): McpHttpSe
 
     if (transport.sessionId) {
       sessions.set(transport.sessionId, {
-        server, transport, callerId: auth.caller.id,
+        server, transport, callerId: auth.caller.id, caller: sessionCaller,
       });
+      rememberCallerName(db, auth.caller);
       log.debug('Session created', { sessionId: transport.sessionId, caller: auth.caller.id });
+      log.info('auth:connected', {
+        caller: auth.caller.id,
+        ...(auth.caller.name ? { caller_name: auth.caller.name } : {}),
+      });
     }
   });
 
