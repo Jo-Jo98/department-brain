@@ -264,6 +264,9 @@ export function loadConfig(configPath: string): ResolvedConfig {
     },
     callers: validated.callers,
     require_read_before_write: validated.require_read_before_write,
+    approval: {
+      allow_self_approval: validated.approval.allow_self_approval,
+    },
     rbac: {
       roles: validated.rbac.roles,
       local_groups: validated.rbac.local_groups,

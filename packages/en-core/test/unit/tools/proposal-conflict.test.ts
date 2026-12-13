@@ -57,6 +57,9 @@ function buildContext(repoPath: string): ToolContext {
     logging: { level: 'error', dir: null },
     callers: {},
     require_read_before_write: true,
+    // These tests approve as the proposing caller to exercise the merge
+    // pre-flight, not the approval rules (see approval-rules.test.ts).
+    approval: { allow_self_approval: true },
   };
 
   return {

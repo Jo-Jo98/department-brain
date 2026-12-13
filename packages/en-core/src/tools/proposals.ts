@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import type { ToolContext } from './context.js';
 import { requirePermission, filterPermitted } from '../rbac/permissions.js';
-import { GitRequiredError, MergeConflictError, ValidationError } from '../shared/errors.js';
+import { EnquireError, GitRequiredError, MergeConflictError, ValidationError } from '../shared/errors.js';
 import { getProductName } from '../shared/logger.js';
 import { parseProposalBranch, parseCommitMessage } from '../git/commit-message.js';
 import type { GitOperations } from '../git/operations.js';
@@ -176,6 +176,30 @@ export const ProposalApproveSchema = z.object({
   root: z.string().optional(),
 });
 
+/** Caller ids are compared without regard to case or surrounding space. */
+function sameIdentity(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ').trim();
+
+/**
+ * Build the merge commit message for an approval: the caller's message (or
+ * the default), then `Approved-by` and `Proposed-by` lines.
+ *
+ * The message is supplied by the approving caller, which is often an agent,
+ * so any `Approved-by:` / `Proposed-by:` lines already in it are removed
+ * first. The only such lines in history are the ones written here from the
+ * verified caller id and the proposal branch.
+ */
+function approvalMessage(base: string, approver: string, proposer: string): string {
+  const body = base
+    .replace(/^[ \t]*(approved-by|proposed-by)[ \t]*:.*$/gim, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return `${body}\n\nApproved-by: ${oneLine(approver)}\nProposed-by: ${oneLine(proposer)}`;
+}
+
 export async function handleProposalApprove(
   args: z.infer<typeof ProposalApproveSchema>,
   ctx: ToolContext,
@@ -185,9 +209,19 @@ export async function handleProposalApprove(
   // with approve on skills/** must not be able to approve a proposal
   // targeting sops/** just because they have 'approve' somewhere.
   const { name: root, git } = findGitRoot(ctx, args.root);
-  const { file } = parseProposalBranch(args.branch, root);
+  const { caller: proposer, file } = parseProposalBranch(args.branch, root);
 
   requirePermission(ctx.caller, 'approve', file);
+
+  // A proposal needs a second person. Checked after the permission check so
+  // a caller without `approve` learns nothing about who proposed what.
+  const allowSelfApproval = ctx.config.approval?.allow_self_approval ?? false;
+  if (!allowSelfApproval && sameIdentity(ctx.caller.id, proposer)) {
+    throw new EnquireError(
+      'self_approval_blocked',
+      'You cannot approve your own proposal. Ask another approver to review it.',
+    );
+  }
 
   // Pre-flight: refuse to approve a proposal that can't be merged cleanly.
   // approveProposal() already verifies remote state; this adds the structural
@@ -198,7 +232,11 @@ export async function handleProposalApprove(
     throw new MergeConflictError(args.branch, conflicts);
   }
 
-  const mergeMessage = args.message ?? `[${getProductName()}] Approve proposal: ${args.branch}`;
+  const mergeMessage = approvalMessage(
+    args.message ?? `[${getProductName()}] Approve proposal: ${args.branch}`,
+    ctx.caller.id,
+    proposer,
+  );
   const { merge_commit } = await git.approveProposal(args.branch, mergeMessage);
 
   return {
@@ -206,6 +244,8 @@ export async function handleProposalApprove(
     merge_commit,
     file,
     branch: args.branch,
+    approved_by: oneLine(ctx.caller.id),
+    proposed_by: proposer,
   };
 }
 
