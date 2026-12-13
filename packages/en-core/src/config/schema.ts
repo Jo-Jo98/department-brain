@@ -199,9 +199,30 @@ const ApprovalSchema = z.object({
   agents_can_approve: z.boolean().default(true),
 });
 
+const ReviewSignInSchema = z.object({
+  // OpenID Connect issuer. Microsoft Entra ID:
+  //   https://login.microsoftonline.com/<tenant-id>/v2.0
+  issuer: z.string(),
+  client_id: z.string(),
+  // NAME of the environment variable that holds the client secret. The secret
+  // itself never goes in this file. Null = public client (PKCE only).
+  client_secret_env: z.string().nullable().default(null),
+  // Must be registered with the identity provider and end in /review/callback.
+  redirect_uri: z.string(),
+  scopes: z.array(z.string()).default(['openid', 'profile']),
+  // Claim shown as the person's name in history (Approved-by).
+  subject_claim: z.string().default('preferred_username'),
+  roles_claim: z.string().optional(),
+  groups_claim: z.string().optional(),
+  algorithms: z.array(z.string()).default([DEFAULT_JWS_ALGORITHM]),
+});
+
 const ReviewSchema = z.object({
   // Serve the review page at /review (HTTP transport only).
   enabled: z.boolean().default(false),
+  // Sign in to the review page with a work account (OpenID Connect). What
+  // the person may do comes from the `rbac` policy, as it does for agents.
+  sign_in: ReviewSignInSchema.nullable().default(null),
   // Sign in to the review page with a caller key. For local testing only:
   // refused unless the server listens on loopback with bearer auth.
   test_login: z.boolean().default(false),

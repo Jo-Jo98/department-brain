@@ -56,13 +56,28 @@ approval:
 # proposals (HTTP transport only). It shows the old and new text side by side,
 # marks hidden characters, and warns about text a reader would not see.
 #
+# sign_in signs people in with their work account (OpenID Connect, for
+# example Microsoft Entra ID). What each person may do comes from the `rbac`
+# policy at the end of this file: give your identity provider's roles or
+# groups a binding there. An agent cannot use this sign-in, so with
+# approval.agents_can_approve false only people can decide proposals.
+#
 # test_login signs people in with a caller key typed into a form. It is for
 # local testing only and is refused unless listen_host is loopback and
-# auth.mode is bearer. No other sign-in method is available yet.
+# auth.mode is bearer. It cannot be used together with sign_in.
 review:
   enabled: false
   test_login: false
   session_minutes: 30               # minutes a session lasts without activity
+  sign_in: null
+  # sign_in:
+  #   issuer: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+  #   client_id: "<application-client-id>"
+  #   client_secret_env: "REVIEW_CLIENT_SECRET"   # NAME of the env var holding the secret, never the secret
+  #   redirect_uri: "https://brain.example.com/review/callback"   # http is accepted for localhost only
+  #   roles_claim: roles                           # Entra app roles arrive in this claim
+  #   # groups_claim: groups                       # or bind groups instead
+  #   subject_claim: preferred_username            # shown as the person's name in history
 
 # Server transport
 transport: stdio                    # stdio | streamable-http

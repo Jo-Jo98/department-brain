@@ -251,7 +251,23 @@ export interface ResolvedConfig {
     enabled: boolean;
     test_login: boolean;
     session_minutes: number;
+    /** Work-account sign-in (OpenID Connect). Null when not configured. */
+    sign_in?: ResolvedReviewSignIn | null;
   };
+}
+
+/** Work-account sign-in for the review page. The client secret is not held here. */
+export interface ResolvedReviewSignIn {
+  issuer: string;
+  client_id: string;
+  /** Name of the environment variable holding the client secret, or null. */
+  client_secret_env: string | null;
+  redirect_uri: string;
+  scopes: string[];
+  subject_claim: string;
+  roles_claim?: string;
+  groups_claim?: string;
+  algorithms: string[];
 }
 
 /** A single role binding: one selector → one or more roles. */
