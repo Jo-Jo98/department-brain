@@ -143,7 +143,7 @@ textarea { min-height: 84px; resize: vertical; }
 .testnote { font-size: 14px; color: var(--muted); }
 `;
 
-function layout(title: string, chrome: Chrome, body: string): string {
+function layout(title: string, chrome: Chrome, body: string, head = ''): string {
   const right = chrome.who
     ? `<form method="post" action="/review/logout"><span class="who">Signed in as ${esc(chrome.who)}</span>` +
       `<input type="hidden" name="csrf" value="${esc(chrome.csrf)}"><button class="btn quiet" type="submit">Sign out</button></form>`
@@ -157,7 +157,7 @@ function layout(title: string, chrome: Chrome, body: string): string {
 <meta name="robots" content="noindex">
 <title>${esc(title)}</title>
 <link rel="stylesheet" href="/review/style.css">
-</head>
+${head}</head>
 <body>
 <header><span class="brand">Department Brain review</span>${right}</header>
 <main>
@@ -167,8 +167,18 @@ ${flash}${body}
 </html>`;
 }
 
-export function loginPage(error?: string): string {
-  return layout('Sign in', { flash: error ? { kind: 'err', text: error } : undefined }, `
+export type SignInMode = 'key' | 'work-account';
+
+export function loginPage(error?: string, mode: SignInMode = 'key', note?: string): string {
+  const flash: Flash | undefined = error ? { kind: 'err', text: error } : note ? { kind: 'ok', text: note } : undefined;
+  if (mode === 'work-account') {
+    return layout('Sign in', { flash }, `
+<div class="card narrow">
+  <h1>Sign in to review changes</h1>
+  <p><a class="btn primary" href="/review/signin">Sign in with your work account</a></p>
+</div>`);
+  }
+  return layout('Sign in', { flash }, `
 <div class="card narrow">
   <h1>Sign in to review changes</h1>
   <form method="post" action="/review/login" autocomplete="off">
@@ -178,6 +188,20 @@ export function loginPage(error?: string): string {
   </form>
   <p class="testnote">Test sign-in for local use. A work-account sign-in replaces this before real use.</p>
 </div>`);
+}
+
+/**
+ * Shown for an instant after a work-account sign-in. The browser arrives
+ * here from the identity provider, and a strict same-site session cookie is
+ * not sent on a navigation that another site started. Moving on from this
+ * page is a navigation this site started, so the cookie is sent.
+ */
+export function signedInPage(): string {
+  return layout('Signed in', {}, `
+<div class="card narrow">
+  <h1>You are signed in</h1>
+  <p><a class="btn primary" href="/review">Continue</a></p>
+</div>`, '<meta http-equiv="refresh" content="0; url=/review">\n');
 }
 
 const when = (iso: string): string => {

@@ -35,9 +35,10 @@ import type {
 import { parseUnifiedDiff, touchedPaths, type DiffFile } from './unified-diff.js';
 import { scanAddedText, hasWarnings, type Finding } from './hidden-text.js';
 import {
-  CSS, MAX_ROWS, loginPage, queuePage, changePage, messagePage,
-  type Chrome, type ChangeView, type Decision, type Flash, type QueueItem,
+  CSS, MAX_ROWS, loginPage, signedInPage, queuePage, changePage, messagePage,
+  type Chrome, type ChangeView, type Decision, type Flash, type QueueItem, type SignInMode,
 } from './pages.js';
+import { WorkAccountSignIn, type SignInFailure } from './sign-in.js';
 
 export interface ReviewOptions {
   config: ResolvedConfig;
@@ -53,7 +54,18 @@ interface Session {
 }
 
 const COOKIE = 'dbr_session';
+/** Ties a work-account sign-in to the browser that started it. */
+const SIGNIN_COOKIE = 'dbr_signin';
 const MAX_FORM_BYTES = 64 * 1024;
+
+const SIGNIN_FAILURES: Record<SignInFailure, string> = {
+  expired: 'That sign-in took too long or was already used. Try again.',
+  wrong_browser: 'That sign-in was started in a different browser. Try again from here.',
+  provider_error: 'The sign-in service could not be reached. Try again in a moment.',
+  token_error: 'The sign-in service refused the request. Tell whoever runs this service.',
+  invalid_token: 'The sign-in could not be verified. Try again.',
+  no_access: 'You signed in, but you have not been given access to review changes. Ask whoever runs this service to give you a role.',
+};
 const LOGIN_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 
@@ -120,6 +132,8 @@ export function createReviewHandler(options: ReviewOptions) {
   const sessions = new Map<string, Session>();
   const loginFailures = new Map<string, { count: number; resetAt: number }>();
   const sessionMs = (config.review?.session_minutes ?? 30) * 60 * 1000;
+  const workAccount = config.review?.sign_in ? new WorkAccountSignIn(config.review.sign_in, config.rbac) : null;
+  const mode: SignInMode = workAccount ? 'work-account' : 'key';
 
   db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,11 +154,11 @@ export function createReviewHandler(options: ReviewOptions) {
     `SELECT decided_at, file, proposer, decided_by, decision, note FROM review_decisions ORDER BY id DESC LIMIT 200`,
   );
 
-  const send = (res: ServerResponse, status: number, html: string, extra: Record<string, string> = {}) => {
+  const send = (res: ServerResponse, status: number, html: string, extra: Record<string, string | string[]> = {}) => {
     res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS, ...extra });
     res.end(html);
   };
-  const redirect = (res: ServerResponse, to: string, extra: Record<string, string> = {}) => {
+  const redirect = (res: ServerResponse, to: string, extra: Record<string, string | string[]> = {}) => {
     res.writeHead(303, { Location: to, ...SECURITY_HEADERS, ...extra });
     res.end();
   };
@@ -159,9 +173,19 @@ export function createReviewHandler(options: ReviewOptions) {
     return { id, session };
   };
 
-  const cookieFor = (req: IncomingMessage, id: string, maxAgeSeconds: number): string => {
-    const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-    return `${COOKIE}=${id}; Path=/review; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure}`;
+  const secureFlag = (req: IncomingMessage): string => (req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '');
+  const cookieFor = (req: IncomingMessage, id: string, maxAgeSeconds: number): string =>
+    `${COOKIE}=${id}; Path=/review; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secureFlag(req)}`;
+  // Lax, not Strict: the browser comes back from the identity provider, and a
+  // Strict cookie is not sent on a navigation another site started. It only
+  // carries a random value that is checked once and then cleared.
+  const signInCookieFor = (req: IncomingMessage, value: string, maxAgeSeconds: number): string =>
+    `${SIGNIN_COOKIE}=${value}; Path=/review; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secureFlag(req)}`;
+
+  const startSession = (caller: CallerIdentity): string => {
+    const id = randomBytes(32).toString('hex');
+    sessions.set(id, { caller, csrf: randomBytes(32).toString('hex'), expires: Date.now() + sessionMs });
+    return id;
   };
 
   /**
@@ -289,7 +313,45 @@ export function createReviewHandler(options: ReviewOptions) {
         return;
       }
 
-      if (method === 'POST' && path === '/review/login') {
+      if (workAccount && method === 'GET' && path === '/review/signin') {
+        try {
+          const { url: to, binder } = await workAccount.start();
+          redirect(res, to, { 'Set-Cookie': signInCookieFor(req, binder, 600) });
+        } catch (err) {
+          log.error('review:sign-in-start-failed', { error: String(err) });
+          send(res, 502, loginPage(SIGNIN_FAILURES.provider_error, mode));
+        }
+        return;
+      }
+
+      if (workAccount && method === 'GET' && path === '/review/callback') {
+        const clear = signInCookieFor(req, '', 0);
+        const providerError = url.searchParams.get('error');
+        const state = url.searchParams.get('state') ?? '';
+        const code = url.searchParams.get('code') ?? '';
+        if (providerError || !state || !code) {
+          // The provider's own wording arrives in the address and could be
+          // written by anyone, so it is logged (cut short) and never shown.
+          log.warn('review:sign-in-cancelled', { error: providerError?.slice(0, 80) });
+          send(res, 400, loginPage('Sign-in was cancelled or did not finish. Try again.', mode), { 'Set-Cookie': clear });
+          return;
+        }
+        const result = await workAccount.finish({ state, code, binder: readCookie(req, SIGNIN_COOKIE) });
+        if (!result.ok) {
+          log.warn('review:login-failed', { method: 'work-account', reason: result.reason });
+          send(res, result.reason === 'no_access' ? 403 : 401, loginPage(SIGNIN_FAILURES[result.reason], mode), { 'Set-Cookie': clear });
+          return;
+        }
+        const id = startSession(result.caller);
+        log.info('review:login', { caller: result.caller.id, method: 'work-account' });
+        send(res, 200, signedInPage(), { 'Set-Cookie': [cookieFor(req, id, Math.floor(sessionMs / 1000)), clear] });
+        return;
+      }
+
+      // The key form exists only for the test login. With a work-account
+      // sign-in configured, a posted key is ignored like any other request
+      // without a session.
+      if (!workAccount && method === 'POST' && path === '/review/login') {
         const ip = req.socket.remoteAddress ?? 'unknown';
         const now = Date.now();
         const fail = loginFailures.get(ip);
@@ -309,9 +371,8 @@ export function createReviewHandler(options: ReviewOptions) {
           return;
         }
         loginFailures.delete(ip);
-        const id = randomBytes(32).toString('hex');
-        sessions.set(id, { caller: outcome.caller, csrf: randomBytes(32).toString('hex'), expires: now + sessionMs });
-        log.info('review:login', { caller: outcome.caller.id });
+        const id = startSession(outcome.caller);
+        log.info('review:login', { caller: outcome.caller.id, method: 'test-key' });
         redirect(res, '/review', { 'Set-Cookie': cookieFor(req, id, Math.floor(sessionMs / 1000)) });
         return;
       }
@@ -320,9 +381,9 @@ export function createReviewHandler(options: ReviewOptions) {
 
       if (!current) {
         if (method === 'GET') {
-          send(res, path === '/review' ? 200 : 401, loginPage());
+          send(res, path === '/review' ? 200 : 401, loginPage(undefined, mode));
         } else {
-          send(res, 401, loginPage('Your session has ended. Sign in again.'));
+          send(res, 401, loginPage('Your session has ended. Sign in again.', mode));
         }
         return;
       }
@@ -362,7 +423,10 @@ export function createReviewHandler(options: ReviewOptions) {
       if (path === '/review/logout') {
         sessions.delete(sessionId);
         log.info('review:logout', { caller: session.caller.id });
-        send(res, 200, loginPage(), { 'Set-Cookie': cookieFor(req, '', 0) });
+        const note = workAccount
+          ? 'You have signed out of the review page. You are still signed in to your work account in this browser.'
+          : 'You have signed out.';
+        send(res, 200, loginPage(undefined, mode, note), { 'Set-Cookie': cookieFor(req, '', 0) });
         return;
       }
 

@@ -242,19 +242,63 @@ export function loadConfig(configPath: string): ResolvedConfig {
         `review.enabled requires transport: streamable-http (the review page is served over HTTP).`,
       );
     }
-    if (!validated.review.test_login) {
+    const signIn = validated.review.sign_in;
+    if (!validated.review.test_login && !signIn) {
       throw new ValidationError(
-        `review.enabled needs a sign-in method. The only one available is review.test_login: true, ` +
-        `which is for local testing on loopback.`,
+        `review.enabled needs a sign-in method: set review.sign_in (work-account sign-in) or, ` +
+        `for local testing on loopback only, review.test_login: true.`,
       );
     }
-    const loopback = ['127.0.0.1', '::1', 'localhost'].includes(validated.listen_host);
-    if (!loopback || validated.auth.mode !== 'bearer') {
+    if (validated.review.test_login && signIn) {
       throw new ValidationError(
-        `review.test_login is for local testing only: it requires listen_host to be loopback ` +
-        `(127.0.0.1, ::1 or localhost) and auth.mode: bearer. ` +
-        `Got listen_host "${validated.listen_host}", auth.mode "${validated.auth.mode}".`,
+        `review.test_login and review.sign_in cannot both be set. The test login accepts a caller key, ` +
+        `which would let an agent holding that key sign in beside the real sign-in.`,
       );
+    }
+    if (validated.review.test_login) {
+      const loopback = ['127.0.0.1', '::1', 'localhost'].includes(validated.listen_host);
+      if (!loopback || validated.auth.mode !== 'bearer') {
+        throw new ValidationError(
+          `review.test_login is for local testing only: it requires listen_host to be loopback ` +
+          `(127.0.0.1, ::1 or localhost) and auth.mode: bearer. ` +
+          `Got listen_host "${validated.listen_host}", auth.mode "${validated.auth.mode}".`,
+        );
+      }
+    }
+    if (signIn) {
+      let issuer: URL;
+      let redirect: URL;
+      try {
+        issuer = new URL(signIn.issuer);
+        redirect = new URL(signIn.redirect_uri);
+      } catch {
+        throw new ValidationError(`review.sign_in.issuer and review.sign_in.redirect_uri must be full URLs.`);
+      }
+      const isLocal = (u: URL) => ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+      if (issuer.protocol !== 'https:' && !isLocal(issuer)) {
+        throw new ValidationError(`review.sign_in.issuer must use https. Got "${signIn.issuer}".`);
+      }
+      if (redirect.protocol !== 'https:' && !isLocal(redirect)) {
+        throw new ValidationError(
+          `review.sign_in.redirect_uri must use https, except on localhost. Got "${signIn.redirect_uri}".`,
+        );
+      }
+      if (redirect.pathname !== '/review/callback') {
+        throw new ValidationError(
+          `review.sign_in.redirect_uri must end in /review/callback. Got "${signIn.redirect_uri}".`,
+        );
+      }
+      if (!signIn.scopes.includes('openid')) {
+        throw new ValidationError(`review.sign_in.scopes must include "openid".`);
+      }
+      // The secret is read from the environment when the page starts. Only its
+      // presence is checked here, and only the variable's name is ever printed.
+      if (signIn.client_secret_env && !process.env[signIn.client_secret_env]) {
+        throw new ValidationError(
+          `review.sign_in.client_secret_env names the environment variable "${signIn.client_secret_env}", ` +
+          `but it is not set.`,
+        );
+      }
     }
   }
   // Without the tools and without the page, nobody could decide a proposal.
@@ -304,6 +348,7 @@ export function loadConfig(configPath: string): ResolvedConfig {
       enabled: validated.review.enabled,
       test_login: validated.review.test_login,
       session_minutes: validated.review.session_minutes,
+      sign_in: validated.review.sign_in,
     },
     rbac: {
       roles: validated.rbac.roles,
