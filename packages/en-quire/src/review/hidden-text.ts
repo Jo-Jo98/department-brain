@@ -181,7 +181,12 @@ export function scanAddedText(text: string): Finding[] {
     });
   }
 
-  const comments = text.match(/<!--[\s\S]*?(?:-->|$)/g) ?? [];
+  const comments = [
+    ...(text.match(/<!--[\s\S]*?(?:-->|$)/g) ?? []),
+    // The markdown comment trick: a link definition that points nowhere, such
+    // as `[//]: # (text)` or `[comment]: <> (text)`. It displays as nothing.
+    ...(text.match(/^[ \t]{0,3}\[[^\]\n]*\]:[ \t]*(?:#|<>)(?:[ \t]+.*)?$/gm) ?? []),
+  ];
   if (comments.length > 0) {
     findings.push({
       id: 'html-comment',
@@ -196,9 +201,12 @@ export function scanAddedText(text: string): Finding[] {
   const tags = text.match(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^>\n]*)?\/?>/g) ?? [];
   if (tags.length > 0) {
     const styled = tags.some((t) => /\b(style|hidden|display|opacity|font-size|color)\b/i.test(t));
+    // Always a warning. Which HTML hides text depends on what displays the
+    // document, and that cannot be known here. Plain documents rarely need
+    // any HTML, so asking the reviewer to look costs little.
     findings.push({
       id: 'html',
-      severity: styled ? 'warn' : 'note',
+      severity: 'warn',
       title: 'HTML in the text',
       detail: styled
         ? 'HTML can hide text from a reader while an AI tool still reads it. Some of this HTML sets a style or hides content.'
@@ -208,7 +216,11 @@ export function scanAddedText(text: string): Finding[] {
     });
   }
 
-  const images = [...text.matchAll(/!\[[^\]]*\]\(\s*<?(https?:\/\/[^)\s>]+)/g)].map((m) => m[1]);
+  const images = [
+    ...[...text.matchAll(/!\[[^\]]*\]\(\s*<?(https?:\/\/[^)\s>]+)/g)].map((m) => m[1]),
+    // The same thing written as HTML, including an address with no scheme.
+    ...[...text.matchAll(/<img\b[^>]*?\bsrc\s*=\s*["']?\s*((?:https?:)?\/\/[^"'\s>]+)/gi)].map((m) => m[1]),
+  ];
   if (images.length > 0) {
     findings.push({
       id: 'remote-image',
