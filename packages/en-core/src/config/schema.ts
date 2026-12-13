@@ -194,6 +194,19 @@ const ApprovalSchema = z.object({
   // When false (the default), a caller cannot approve a proposal they made
   // themselves: every change needs a second person.
   allow_self_approval: z.boolean().default(false),
+  // When false, the approve and reject tools are not offered to agents at
+  // all. Decisions are then made only by a person on the review page.
+  agents_can_approve: z.boolean().default(true),
+});
+
+const ReviewSchema = z.object({
+  // Serve the review page at /review (HTTP transport only).
+  enabled: z.boolean().default(false),
+  // Sign in to the review page with a caller key. For local testing only:
+  // refused unless the server listens on loopback with bearer auth.
+  test_login: z.boolean().default(false),
+  // Minutes a review session lasts without activity.
+  session_minutes: z.number().int().positive().max(720).default(30),
 });
 
 export const ConfigSchema = z.object({
@@ -214,6 +227,7 @@ export const ConfigSchema = z.object({
   rbac: RbacSchema.prefault({}),
   auth: AuthSchema.prefault({}),
   approval: ApprovalSchema.prefault({}),
+  review: ReviewSchema.prefault({}),
 });
 
 export type RawConfig = z.input<typeof ConfigSchema>;
