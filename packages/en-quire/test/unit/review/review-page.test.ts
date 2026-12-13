@@ -152,6 +152,33 @@ describe('signing in', () => {
     expect(cookie).toContain('Path=/review');
   });
 
+  it('keeps the real origin on its own form posts (a no-referrer policy would send "Origin: null")', async () => {
+    expect((await get('/review')).headers.get('referrer-policy')).toBe('same-origin');
+  });
+
+  it('accepts a post the browser marks as same-origin, whatever the Origin header says', async () => {
+    const res = await post('/review/login', { key: KEY.owner }, undefined, { 'sec-fetch-site': 'same-origin', origin: 'null' });
+    expect(res.status).toBe(303);
+  });
+
+  it('accepts a same-site Origin from a browser that does not send Sec-Fetch-Site', async () => {
+    const res = await post('/review/login', { key: KEY.owner }, undefined, { origin: base });
+    expect(res.status).toBe(303);
+  });
+
+  it('refuses a post the browser marks as coming from another site', async () => {
+    for (const site of ['cross-site', 'same-site', 'none']) {
+      const res = await post('/review/login', { key: KEY.owner }, undefined, { 'sec-fetch-site': site, origin: base });
+      expect(res.status, site).toBe(403);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+  });
+
+  it('refuses "Origin: null" when the browser gives nothing else to go on', async () => {
+    const res = await post('/review/login', { key: KEY.owner }, undefined, { origin: 'null' });
+    expect(res.status).toBe(403);
+  });
+
   it('ends the session on sign-out', async () => {
     const { cookie, csrf } = await signIn('owner');
     expect((await post('/review/logout', { csrf }, cookie)).status).toBe(200);

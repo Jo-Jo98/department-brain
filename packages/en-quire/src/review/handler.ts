@@ -61,7 +61,11 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
+  // Not `no-referrer`: under that policy a browser sends `Origin: null` on
+  // this page's own form posts, which is indistinguishable from a post made
+  // by another site. `same-origin` keeps the real origin on our own posts
+  // and still sends nothing to other sites.
+  'Referrer-Policy': 'same-origin',
   'Cache-Control': 'no-store',
 };
 
@@ -160,8 +164,18 @@ export function createReviewHandler(options: ReviewOptions) {
     return `${COOKIE}=${id}; Path=/review; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure}`;
   };
 
-  /** A browser sends Origin on form posts. If present, it must be this site. */
+  /**
+   * Was this post made by this site's own page?
+   *
+   * Browsers state it directly in `Sec-Fetch-Site`, so that decides when it
+   * is present. Older browsers send only `Origin`, which must then name this
+   * site; `Origin: null` cannot be told apart from another site, so it is
+   * refused. A client that sends neither header is not a browser, and the
+   * session cookie and CSRF token still stand between it and any decision.
+   */
   const sameOrigin = (req: IncomingMessage): boolean => {
+    const site = req.headers['sec-fetch-site'];
+    if (typeof site === 'string') return site === 'same-origin';
     const origin = req.headers.origin;
     if (!origin) return true;
     try { return new URL(origin).host === req.headers.host; } catch { return false; }
