@@ -6,6 +6,7 @@ import { createHmac } from 'node:crypto';
 import { GitRequiredError, ValidationError } from '../shared/errors.js';
 import { tokeniseCommand } from '../shared/tokenise-command.js';
 import { detectGit } from './detector.js';
+import { getLogger } from '../shared/logger.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -152,6 +153,26 @@ export class GitOperations {
   async deleteBranch(branch: string): Promise<void> {
     this.requireGit('delete branch');
     await this.git.deleteLocalBranch(branch, true);
+  }
+
+  /**
+   * Take a rejected proposal out of the queue and keep what it held.
+   *
+   * A change that was turned down can be the most important one to look at
+   * again: it may be an attempt to slip instructions past the reviewer. So its
+   * commit is kept under `refs/rejected/`, which is not a branch. It is in no
+   * list of proposals, no tool can name it (tools take `propose/...` only),
+   * and git does not clean it up. It is kept before the branch goes, so a
+   * failure leaves the proposal in the queue.
+   *
+   * Returns the commit that was kept.
+   */
+  async archiveRejected(branch: string): Promise<string> {
+    this.requireGit('reject proposal');
+    const commit = (await this.git.raw(['rev-parse', '--verify', `refs/heads/${branch}^{commit}`])).trim();
+    await this.git.raw(['update-ref', `refs/rejected/${branch.replace(/^propose\//, '')}`, commit]);
+    await this.deleteBranch(branch);
+    return commit;
   }
 
   /**
@@ -314,7 +335,12 @@ export class GitOperations {
    * still runs so the working tree doesn't drift away from where the caller
    * left it.
    */
-  async approveProposal(branch: string, message: string): Promise<{ merge_commit: string }> {
+  async approveProposal(
+    branch: string,
+    message: string,
+    /** Told as soon as the change is live, before anything else can go wrong. */
+    onMerged?: (commit: string) => void,
+  ): Promise<{ merge_commit: string }> {
     this.requireGit('approve proposal');
 
     // Pre-flight: verify remote state before any mutation. Same principle
@@ -351,7 +377,14 @@ export class GitOperations {
       }
       await this.mergeBranch(branch, message);
       const mergeCommit = (await this.git.raw(['rev-parse', 'HEAD'])).trim();
-      await this.deleteBranch(branch);
+      onMerged?.(mergeCommit);
+      try {
+        await this.deleteBranch(branch);
+      } catch (err) {
+        // The change is live and must not be reported as failed. It is only
+        // still listed, with nothing left in it to approve.
+        getLogger().warn('proposal:branch-not-removed', { branch, error: err instanceof Error ? err.message : String(err) });
+      }
       return { merge_commit: mergeCommit };
     } finally {
       if (shouldRestore) {

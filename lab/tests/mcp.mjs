@@ -3,7 +3,7 @@
 // sits inside the code repository, else ~/code/department-brain.
 import { existsSync } from 'node:fs';
 const ABOVE = decodeURIComponent(new URL('../..', import.meta.url).pathname).replace(/\/$/, '');
-const REPO = process.env.DEPT_BRAIN_REPO
+export const REPO = process.env.DEPT_BRAIN_REPO
   ?? (existsSync(`${ABOVE}/packages/en-quire/package.json`) ? ABOVE : `${process.env.HOME}/code/department-brain`);
 const SDK = `${REPO}/node_modules/@modelcontextprotocol/sdk/dist/esm`;
 const { Client } = await import(`${SDK}/client/index.js`);

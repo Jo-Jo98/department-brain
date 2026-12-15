@@ -527,6 +527,8 @@ logging:
   level: info                       # error | warn | info | debug
   dir: null                         # null = stderr only; path = file logging
   # dir: /app/logs                  # Docker: writes combined.log + error.log
+  # keep_days: 90                   # remove log files older than this; not set = keep all
+  # readable_by: group              # owner (default) | group, for a log shipper under another account
 
 # Git
 git:

@@ -28,6 +28,7 @@ export async function handleDocInsertText(
     file: args.file,
     operation: 'Insert text',
     target: args.anchor,
+    target_is_text: true,
     mode: args.mode,
     message: args.message,
     if_match: args.if_match,

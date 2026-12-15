@@ -228,6 +228,8 @@ export interface ResolvedConfig {
   logging: {
     level: 'error' | 'warn' | 'info' | 'debug';
     dir: string | null;
+    keep_days?: number | null;
+    readable_by?: 'owner' | 'group';
   };
   callers: Record<string, CallerConfig>;
   require_read_before_write: boolean;

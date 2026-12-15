@@ -135,6 +135,11 @@ const SearchSchema = z.object({
 const LoggingSchema = z.object({
   level: z.enum(['error', 'warn', 'info', 'debug']).default('info'),
   dir: z.string().nullable().default(null),
+  // Log files are evidence, so none is removed unless a number of days is set
+  // here. Each removal is itself logged.
+  keep_days: z.number().int().min(1).max(3650).nullable().default(null),
+  // 'group' lets a log shipper that runs under another account read the files.
+  readable_by: z.enum(['owner', 'group']).default('owner'),
 });
 
 // Citation feature config. The whole feature is opt-in: `enabled: false` is

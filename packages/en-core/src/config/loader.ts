@@ -454,6 +454,8 @@ export function loadConfig(configPath: string): ResolvedConfig {
     logging: {
       level: validated.logging.level,
       dir: validated.logging.dir ? resolve(configDir, validated.logging.dir) : null,
+      keep_days: validated.logging.keep_days,
+      readable_by: validated.logging.readable_by,
     },
     callers: validated.callers,
     require_read_before_write: validated.require_read_before_write,

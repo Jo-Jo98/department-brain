@@ -19,6 +19,8 @@ export interface WriteOperationParams {
   file: string;
   operation: string;
   target: string;
+  /** True when `target` is text taken from the document, such as an anchor. It is then kept out of the log. */
+  target_is_text?: boolean;
   mode?: 'write' | 'propose';
   message?: string;
   if_match?: string;
@@ -55,7 +57,11 @@ export async function executeWrite(
 ): Promise<WriteOperationResult> {
   const logger = getLogger();
   const start = performance.now();
-  logger.info('write:start', { operation: params.operation, file: params.file, target: params.target });
+  logger.info('write:start', {
+    operation: params.operation,
+    file: params.file,
+    ...(params.target_is_text ? {} : { target: params.target }),
+  });
 
   // ETag validation — must happen before any side effects
   const currentEtag = computeEtag(oldContent);

@@ -62,6 +62,7 @@ export async function handleDocFindReplace(
     file: args.file,
     operation: 'Find and replace',
     target: args.find,
+    target_is_text: true,
     mode: args.mode,
     message: args.message,
     if_match: args.if_match,

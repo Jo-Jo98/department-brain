@@ -126,6 +126,40 @@ describe('proposal branches carry the root-relative path', () => {
   });
 });
 
+describe('a decision made through a tool leaves the same record as one made on the page', () => {
+  const rows = () => db.prepare('SELECT branch, file, proposer, decided_by, decision, note, commit_id FROM review_decisions ORDER BY id').all();
+
+  it('records a rejection with its reason and the commit that was kept', async () => {
+    const branch = await proposeAppend();
+    const tip = (await simpleGit(dir).revparse([branch])).trim();
+    await handleProposalReject({ branch, reason: 'not now' }, as(sopsOwner));
+    expect(rows()).toEqual([{
+      branch, file: 'docs/sops/deploy.md', proposer: 'rep', decided_by: 'sops-owner', decision: 'rejected', note: 'not now', commit_id: tip,
+    }]);
+  });
+
+  it('records an approval with the merge commit', async () => {
+    const branch = await proposeAppend();
+    const { merge_commit } = await handleProposalApprove({ branch }, as(sopsOwner));
+    expect(rows()).toMatchObject([{ branch, decision: 'approved', note: null, commit_id: merge_commit }]);
+  });
+
+  it('records an approval that is live even when the branch cannot be removed afterwards', async () => {
+    const branch = await proposeAppend();
+    const git = ctx.roots.docs.git;
+    git.deleteBranch = async () => { throw new Error('cannot lock ref'); };
+    await expect(handleProposalApprove({ branch }, as(sopsOwner))).resolves.toMatchObject({ success: true });
+    expect(readFileSync(join(dir, 'sops', 'deploy.md'), 'utf8')).toContain('Then check the logs.');
+    expect(rows()).toMatchObject([{ branch, decision: 'approved' }]);
+  });
+
+  it('does not report a finished decision as failed when the database cannot be written', async () => {
+    const branch = await proposeAppend();
+    const readOnly = { exec: () => { throw new Error('readonly'); }, prepare: () => { throw new Error('readonly'); } };
+    await expect(handleProposalReject({ branch }, { ...as(sopsOwner), db: readOnly as never })).resolves.toMatchObject({ success: true });
+  });
+});
+
 describe('a folder-scoped approver can act on proposals in that folder', () => {
   it('lists the proposal under its real path', async () => {
     await proposeAppend();

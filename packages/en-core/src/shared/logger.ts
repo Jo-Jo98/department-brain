@@ -1,11 +1,18 @@
 // Copyright (c) 2026 Nullproof Studio. MIT License — see LICENSE
 import { createLogger, format, transports, Logger } from 'winston';
-import { join } from 'node:path';
+import { DailyLogStream, logFolderBytes } from './daily-log.js';
 
 export interface LoggingConfig {
   level: 'error' | 'warn' | 'info' | 'debug';
   dir: string | null; // null = no file logging (stderr only)
+  /** Days of log files to keep. null (the default) keeps all of them. */
+  keep_days?: number | null;
+  /** Who may read the files: only the server's account, or its group too. */
+  readable_by?: 'owner' | 'group';
 }
+
+/** Warn at start when the log folder is at least this big. */
+const LARGE_LOG_MB = 1024;
 
 const DEFAULT_LOGGING: LoggingConfig = {
   level: 'info',
@@ -30,7 +37,8 @@ export function getProductName(): string {
 /**
  * Initialise the global logger.
  * Call once at startup. If `config.dir` is set, logs are also written to files
- * in that directory (combined.log + error.log).
+ * in that directory (combined.log + error.log), one file a day: see
+ * daily-log.ts.
  *
  * `name` is the tag that prefixes each stderr line (e.g. "[en-quire]",
  * "[en-scribe]"). Each bin should pass its own so operators can tell which
@@ -38,7 +46,7 @@ export function getProductName(): string {
  */
 export function initLogger(config: LoggingConfig = DEFAULT_LOGGING, name = 'en-quire'): Logger {
   _productName = name;
-  const logTransports: transports.StreamTransportInstance[] = [];
+  const logTransports: (transports.ConsoleTransportInstance | transports.StreamTransportInstance)[] = [];
 
   // Always log to stderr (keeps stdout clean for stdio MCP transport)
   logTransports.push(
@@ -61,20 +69,18 @@ export function initLogger(config: LoggingConfig = DEFAULT_LOGGING, name = 'en-q
       format.json(),
     );
 
+    const dir = config.dir;
+    const options = {
+      mode: config.readable_by === 'group' ? 0o640 : 0o600,
+      keepDays: config.keep_days ?? null,
+      // Reported on the next turn: this runs inside a write to the logger.
+      onRemoved: (files: string[]) => {
+        setImmediate(() => _logger?.info('log:removed', { files, keep_days: config.keep_days }));
+      },
+    };
     logTransports.push(
-      new transports.File({
-        filename: join(config.dir, 'error.log'),
-        level: 'error',
-        format: fileFormat,
-        maxsize: 10 * 1024 * 1024, // 10 MB
-        maxFiles: 5,
-      }) as unknown as transports.StreamTransportInstance,
-      new transports.File({
-        filename: join(config.dir, 'combined.log'),
-        format: fileFormat,
-        maxsize: 10 * 1024 * 1024,
-        maxFiles: 10,
-      }) as unknown as transports.StreamTransportInstance,
+      new transports.Stream({ stream: new DailyLogStream(dir, 'error', options), level: 'error', format: fileFormat }),
+      new transports.Stream({ stream: new DailyLogStream(dir, 'combined', options), format: fileFormat }),
     );
   }
 
@@ -82,6 +88,12 @@ export function initLogger(config: LoggingConfig = DEFAULT_LOGGING, name = 'en-q
     level: config.level,
     transports: logTransports,
   });
+
+  // Files are never dropped for their size, so say when they have grown.
+  if (config.dir) {
+    const mb = Math.round(logFolderBytes(config.dir) / 1_048_576);
+    if (mb >= LARGE_LOG_MB) _logger.warn('log:large', { dir: config.dir, mb, keep_days: config.keep_days ?? 'all' });
+  }
 
   return _logger;
 }

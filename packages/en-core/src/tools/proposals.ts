@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Nullproof Studio. MIT License — see LICENSE
 import { z } from 'zod';
 import type { ToolContext } from './context.js';
+import { recordDecision } from './decisions.js';
 import { requirePermission, filterPermitted } from '../rbac/permissions.js';
 import { EnquireError, GitRequiredError, MergeConflictError, ValidationError } from '../shared/errors.js';
 import { getProductName } from '../shared/logger.js';
@@ -209,6 +210,8 @@ function approvalMessage(base: string, approver: string, proposer: string): stri
 export async function handleProposalApprove(
   args: z.infer<typeof ProposalApproveSchema>,
   ctx: ToolContext,
+  /** What to keep as the approver's note. Left out, it is the message. */
+  note: string | null = args.message ?? null,
 ) {
   // Resolve the root + target file BEFORE the permission check so the
   // check can be scoped to the specific file, not a global '**'. A caller
@@ -243,7 +246,9 @@ export async function handleProposalApprove(
     describeCaller(ctx.caller.id, ctx.caller.name),
     describeCaller(proposer, callerNameOf(ctx.db, proposer)),
   );
-  const { merge_commit } = await git.approveProposal(args.branch, mergeMessage);
+  const { merge_commit } = await git.approveProposal(args.branch, mergeMessage, (commit) => recordDecision(ctx.db, {
+    root, branch: args.branch, file, proposer, decided_by: ctx.caller.id, decision: 'approved', note, commit,
+  }));
 
   return {
     success: true,
@@ -285,11 +290,14 @@ export async function handleProposalReject(
   }
 
   const { name: root, git } = findGitRoot(ctx, args.root);
-  const { file } = parseProposalBranch(args.branch, root);
+  const { file, caller: proposer } = parseProposalBranch(args.branch, root);
 
   requirePermission(ctx.caller, 'approve', file);
 
-  await git.deleteBranch(args.branch);
+  const commit = await git.archiveRejected(args.branch);
+  recordDecision(ctx.db, {
+    root, branch: args.branch, file, proposer, decided_by: ctx.caller.id, decision: 'rejected', note: args.reason ?? null, commit,
+  });
 
-  return { success: true, branch: args.branch };
+  return { success: true, branch: args.branch, kept_commit: commit };
 }

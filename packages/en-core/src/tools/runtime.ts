@@ -58,13 +58,33 @@ export function wrapHandler<T>(
             };
           })()
         : { error: 'internal_error', message: String(err) };
-      logger.error('tool:error', { tool, caller, error: error.error, message: error.message, durationMs });
+      logger.error('tool:error', { tool, caller, error: error.error, message: messageForLog(error.error, error.message), durationMs });
       return {
         content: [{ type: 'text' as const, text: JSON.stringify(error, null, 2) }],
         isError: true,
       };
     }
   };
+}
+
+/** Errors whose message is written by the server and never quotes a document. */
+const SAFE_TO_LOG = new Set([
+  'permission_denied', 'precondition_failed', 'proposal_requires_git', 'path_traversal',
+  'encoding_error', 'merge_conflict', 'self_approval_blocked',
+]);
+
+/**
+ * The part of an error message that may go into the log.
+ *
+ * The caller gets the whole message. It can quote the document: an anchor that
+ * was not found, the headings that came close. People who may read the log are
+ * often not people who may read the document, so the log keeps only what comes
+ * before the first quotation mark or line break.
+ */
+export function messageForLog(code: string, message: string): string {
+  if (SAFE_TO_LOG.has(code)) return message;
+  const cut = message.search(/["\n\r]/);
+  return cut < 0 ? message : `${message.slice(0, cut).trim()} (the rest is not logged: it may quote a document)`;
 }
 
 /** Tool arguments that name a single document. */

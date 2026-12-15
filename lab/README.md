@@ -55,6 +55,7 @@ node lab/tests/browser-check.mjs
 | `leak-test.mjs` | 105 attempts to see restricted content as a sales rep and as an outsider: listings, search, path tricks, links, status, waiting changes, writes. | `105 probes: 0 LEAK, 4 to look at, 101 clean` |
 | `review-flow.mjs` | Asks for changes through the AI-tool door, then approves and rejects on the review page. | `22 checks, 0 failed` |
 | `browser-check.mjs` | Drives Google Chrome through sign-in, browse, new folder, approve, reject and sign-out. | `34 browser checks, 0 failed` |
+| `restore-check.mjs` | Backs up the running lab, encrypts and restores it, starts a second server from the copy and compares what four people see on both. Run it after `browser-check.mjs`. Needs `gpg`. | `10 restore checks, 0 failed` |
 
 Run them in that order. The browser check uses the changes that the review flow leaves waiting.
 

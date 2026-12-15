@@ -25,6 +25,8 @@ import {
   parseCommitMessage,
   handleProposalApprove,
   handleProposalReject,
+  ensureDecisionsTable,
+  messageForLog,
   EnquireError,
   ValidationError,
   getLogger,
@@ -152,21 +154,7 @@ export function createReviewHandler(options: ReviewOptions) {
   const mode: SignInMode = workAccount ? 'work-account' : 'key';
   const guideFile = config.review?.folder_file ?? DEFAULT_GUIDE_FILE;
 
-  db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    decided_at TEXT NOT NULL,
-    root TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    file TEXT NOT NULL,
-    proposer TEXT NOT NULL,
-    decided_by TEXT NOT NULL,
-    decision TEXT NOT NULL,
-    note TEXT
-  )`);
-  const insertDecision = db.prepare(
-    `INSERT INTO review_decisions (decided_at, root, branch, file, proposer, decided_by, decision, note)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
+  ensureDecisionsTable(db);
   const recentDecisions = db.prepare(
     `SELECT decided_at, file, proposer, decided_by, decision, note FROM review_decisions ORDER BY id DESC LIMIT 200`,
   );
@@ -627,9 +615,8 @@ export function createReviewHandler(options: ReviewOptions) {
             send(res, 400, changePage(chromeFor(session, { kind: 'err', text: 'Give a reason so the person who asked knows what to change.' }), view));
             return;
           }
-          await handleProposalReject({ branch, reason, root: rootName }, ctxFor(session.caller));
-          insertDecision.run(new Date().toISOString(), rootName, branch, view.item.file, view.item.proposer, who, 'rejected', reason);
-          log.info('review:rejected', { ...base, reason });
+          const { kept_commit } = await handleProposalReject({ branch, reason, root: rootName }, ctxFor(session.caller));
+          log.info('review:rejected', { ...base, commit: kept_commit });
           redirect(res, '/review?done=rejected');
           return;
         }
@@ -645,12 +632,12 @@ export function createReviewHandler(options: ReviewOptions) {
         }
         const note = (form.get('note') ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
         const subject = `[${getProductName()}] Approve proposal: ${branch}`;
-        await handleProposalApprove(
+        const { merge_commit } = await handleProposalApprove(
           { branch, root: rootName, message: note ? `${subject}\n\n${note}` : subject },
           ctxFor(session.caller),
+          note || null,
         );
-        insertDecision.run(new Date().toISOString(), rootName, branch, view.item.file, view.item.proposer, who, 'approved', note || null);
-        log.info('review:approved', base);
+        log.info('review:approved', { ...base, commit: merge_commit });
         redirect(res, '/review?done=approved');
         return;
       }
@@ -661,11 +648,11 @@ export function createReviewHandler(options: ReviewOptions) {
       const chrome = current ? chromeFor(current.session) : {};
       const who = current ? { caller: current.session.caller.id } : {};
       if (err instanceof EnquireError) {
-        log.warn('review:refused', { ...who, path, code: err.code, message: err.message });
+        log.warn('review:refused', { ...who, path, code: err.code, message: messageForLog(err.code, err.message) });
         send(res, 409, messagePage(chrome, 'That did not work', err.message));
         return;
       }
-      log.error('review:error', { ...who, path, error: String(err) });
+      log.error('review:error', { ...who, path, error: messageForLog('internal_error', String(err)) });
       send(res, 500, messagePage(chrome, 'Something went wrong', 'The change was not made. Try again, and tell whoever runs this service if it keeps happening.'));
     }
   };

@@ -12,6 +12,8 @@
 # file entra-client-secret in the lab folder and handed to the server through one
 # environment variable. It is never printed.
 set -e
+# The logs and the database are for this account only.
+umask 077
 LAB="$(cd "$(dirname "$0")/.." && pwd)"
 # Where the code is: DEPT_BRAIN_REPO if set, else the folder above this lab when the lab
 # sits inside the code repository, else ~/code/department-brain.

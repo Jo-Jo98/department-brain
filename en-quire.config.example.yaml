@@ -178,6 +178,10 @@ logging:
   level: info                         # error | warn | info | debug
   dir: null                           # null = stderr only; set a path for file logging
   # dir: /app/logs                    # Docker: mount a volume at /app/logs
+  # keep_days: 90                     # Remove log files older than this many days. Not set: keep all.
+  # readable_by: group                # owner (default) | group, for a log shipper under another account
+  # One file a day: combined.log is today, combined-2026-12-14.log is an earlier day.
+  # The log names documents, section headings and search words. It does not hold document text.
 
 # Caller permissions (RBAC)
 # Each caller has a unique ID, optional API key, and scoped permissions.
