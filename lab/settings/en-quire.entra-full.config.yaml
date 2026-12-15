@@ -41,7 +41,9 @@ auth:
     - issuer: "https://login.microsoftonline.com/aaaabbbb-0000-cccc-1111-dddd2222eeee/v2.0"
       jwks_uri: "https://login.microsoftonline.com/aaaabbbb-0000-cccc-1111-dddd2222eeee/discovery/v2.0/keys"
       audience: "00001111-aaaa-2222-bbbb-3333cccc4444"
-      scopes: ["api://00001111-aaaa-2222-bbbb-3333cccc4444/brain.access"]
+      # The brain app has its own address as a second Application ID URI. AI tools send that
+      # address as "resource", and Entra refuses the sign-in unless the permission starts with it.
+      scopes: ["http://localhost:3199/mcp/brain.access"]
       # Who the person is: the object id, which never changes. The username is shown beside it.
       subject_claim: oid
       display_claim: preferred_username

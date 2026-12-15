@@ -79,11 +79,14 @@ A pass proves what the server does with each kind of token. It proves nothing ab
 
 You need two app registrations in a tenant you administer: one for the brain, with app roles `sales-manager`, `sales-rep` and `hr`, a scope named `brain.access` and access token version 2. And one for each AI tool, as a public client that has been granted that scope.
 
+The brain app also needs the server's address as a second Application ID URI. In the app's manifest, add `http://localhost:3199/mcp` to `identifierUris`, below the `api://` line, with no slash at the end. An AI tool sends that address to Entra with its sign-in, and Entra refuses with `AADSTS9010010` unless the scope it asks for starts with the same address.
+
 1. Copy `entra-ids.env.example` to `entra-ids.env` and put in your tenant ID and the two application IDs.
 2. Run `sh lab/tests/make-settings.sh`. It writes the two Entra settings files.
 3. Create a client secret for the brain app. Type `sh lab/tests/save-secret.sh`, copy the secret's Value in the portal, then press Return. The helper saves it to a file only you can read and never prints it.
 4. Run `sh lab/tests/start-entra.sh` for people on Entra, or `CONFIG=en-quire.entra-full.config.yaml sh lab/tests/start-entra.sh` for people and AI tools on Entra.
 5. Open `http://localhost:3199/review`. It must say `localhost`.
+6. Connect an AI tool to `http://localhost:3199/mcp` with its own application ID. Claude Code 2.1.348 has been connected this way against a real tenant.
 
 ## The scripts
 
