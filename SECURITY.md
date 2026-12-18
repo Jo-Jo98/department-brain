@@ -1,32 +1,36 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+Department Brain is a prototype with one maintainer. It is not ready for real use, and there is no released version.
 
-If you discover a security vulnerability in en-quire, please report it responsibly.
+## Report a security problem
 
-**Email:** nullproof.studio@gmail.com
+Report it in private. Do not open a public issue or pull request about it.
 
-**Please include:**
-- Description of the vulnerability
-- Steps to reproduce
-- Potential impact
-- Any suggested mitigations
+1. Open the **Security** tab of this repository.
+2. Click **Report a vulnerability**.
+3. Say what you found, how to reproduce it, and what it lets someone do. Give the branch and the commit ID that you tested.
 
-**Response timeline:**
-- Initial acknowledgement: within 48 hours
-- Assessment and triage: within 5 business days
-- Fix timeline: varies by severity, communicated in triage response
+You need a GitHub account. The report goes to the maintainer only.
 
-**Please do not:**
-- Open a public GitHub issue for security vulnerabilities
-- Disclose the vulnerability publicly before we've had a chance to address it
+## What to expect
+
+One person maintains this project. There is no promised reply time. Replies are best effort.
+
+Please give the maintainer time to fix the problem before you tell anyone else about it.
+
+## Rules for testing
+
+- Test only on your own copy, with your own accounts.
+- Do not test against a server that belongs to someone else.
 
 ## Scope
 
-This policy applies to the en-quire MCP server codebase. It does not cover
-documents managed by en-quire in user deployments — those are the user's
-responsibility.
+This policy covers the code in this repository.
 
-## Supported Versions
+Department Brain is a fork of [en-quire](https://github.com/nullproof-studio/en-quire) by Nullproof Studio. If the problem is also in en-quire, report it to that project as well. Its own [security policy](https://github.com/nullproof-studio/en-quire/blob/main/SECURITY.md) says how. If you cannot tell which project the problem belongs to, report it here and say so.
 
-Only the latest release is actively supported with security patches.
+The documents that you keep in a brain, and the way that you set up your own server, are your responsibility.
+
+## Supported versions
+
+There is no released version. Report against the newest commit of the branch that you tested.
